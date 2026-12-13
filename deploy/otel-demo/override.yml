@@ -17,7 +17,7 @@ services:
     depends_on: [payments-db]
 
   payments-db:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: investigator
       POSTGRES_PASSWORD: investigator
