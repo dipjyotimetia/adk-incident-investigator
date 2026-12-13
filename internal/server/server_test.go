@@ -33,7 +33,7 @@ func TestWebhookPausesUntilDecision(t *testing.T) {
 	}
 	h := srv.Handler()
 	body := []byte(`{"receiver":"investigator","status":"firing","alerts":[{"status":"firing","labels":{"alertname":"SettlementDLQDepth","service":"settlement","severity":"page"},"annotations":{"summary":"DLQ is non-empty"},"fingerprint":"abc123"}]}`)
-	req := httptest.NewRequest(http.MethodPost, "/webhook/alertmanager?wait=1", bytes.NewReader(body)).WithContext(ctx)
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/webhook/alertmanager?wait=1", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -47,7 +47,7 @@ func TestWebhookPausesUntilDecision(t *testing.T) {
 		t.Fatalf("view %+v writes %d", view, sink.Len())
 	}
 	decision := []byte(`{"approved":true,"approver":"dipjyoti"}`)
-	req = httptest.NewRequest(http.MethodPost, "/api/investigations/"+view.SessionID+"/decision", bytes.NewReader(decision))
+	req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/investigations/"+view.SessionID+"/decision", bytes.NewReader(decision))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -56,7 +56,7 @@ func TestWebhookPausesUntilDecision(t *testing.T) {
 	if sink.Len() != 1 || sink.Calls[0].Action != "replay-dlq" {
 		t.Fatalf("calls %+v", sink.Calls)
 	}
-	ui := httptest.NewRequest(http.MethodGet, "/ui/", nil)
+	ui := httptest.NewRequestWithContext(ctx, http.MethodGet, "/ui/", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, ui)
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("Payments incident investigator")) {

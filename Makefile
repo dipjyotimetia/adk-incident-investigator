@@ -1,9 +1,15 @@
 export PATH := /usr/local/go/bin:$(PATH)
 
-.PHONY: test build up otel-demo eval ui web smoke-live ci-up
+.PHONY: test lint vet build up otel-demo eval ui web smoke-live ci-up
 
 test:
-	go test ./...
+	go test -race ./...
+
+vet:
+	go vet ./...
+
+lint:
+	golangci-lint run ./...
 
 build:
 	go build -o bin/investigator ./cmd/investigator

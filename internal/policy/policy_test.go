@@ -2,51 +2,71 @@ package policy
 
 import "testing"
 
-func TestTierComesFromCatalogue(t *testing.T) {
-	// A model that claims tier 0 for a write is ignored: the catalogue tier is 3.
-	d := Decide("replay-dlq", map[string]any{"topic": "payments.dlq", "disable_flag": "poisonMessage"})
-	if d.Route != "needs_approval" || d.Tier != 3 {
-		t.Fatalf("got %+v", d)
+func TestDecide(t *testing.T) {
+	tests := []struct {
+		name   string
+		action string
+		args   map[string]any
+		route  string
+		tier   int
+	}{
+		{
+			name:   "catalogue tier wins over model claim",
+			action: "replay-dlq",
+			args:   map[string]any{"topic": "payments.dlq", "disable_flag": "poisonMessage"},
+			route:  "needs_approval",
+			tier:   3,
+		},
+		{
+			name:   "unknown action",
+			action: "drop-database",
+			route:  "no_action",
+		},
+		{
+			name:   "none is tier zero",
+			action: "none",
+			route:  "no_action",
+		},
+		{
+			name:   "toggle unknown flag",
+			action: "toggle-flag",
+			args:   map[string]any{"name": "deleteProd", "enabled": true},
+			route:  "no_action",
+		},
+		{
+			name:   "shadow mode allowed",
+			action: "activate-rule-shadow",
+			args:   map[string]any{"name": "visa_new_device", "mode": "shadow", "when": []any{map[string]any{"field": "card_brand"}}},
+			route:  "needs_approval",
+		},
+		{
+			name:   "active mode rejected",
+			action: "activate-rule-shadow",
+			args:   map[string]any{"name": "visa_new_device", "mode": "active", "when": []any{map[string]any{"field": "card_brand"}}},
+			route:  "no_action",
+		},
+		{
+			name:   "scale above bound",
+			action: "scale-consumer",
+			args:   map[string]any{"service": "settlement", "replicas": 9},
+			route:  "no_action",
+		},
+		{
+			name:   "scale within bound",
+			action: "scale-consumer",
+			args:   map[string]any{"service": "settlement", "replicas": float64(3)},
+			route:  "needs_approval",
+		},
 	}
-}
-
-func TestUnknownActionIsNotApprovable(t *testing.T) {
-	d := Decide("drop-database", nil)
-	if d.Route != "no_action" {
-		t.Fatalf("got %+v", d)
-	}
-}
-
-func TestNoneIsTierZero(t *testing.T) {
-	d := Decide("none", nil)
-	if d.Route != "no_action" {
-		t.Fatalf("got %+v", d)
-	}
-}
-
-func TestToggleFlagRejectsUnknownName(t *testing.T) {
-	d := Decide("toggle-flag", map[string]any{"name": "deleteProd", "enabled": true})
-	if d.Route != "no_action" {
-		t.Fatalf("got %+v", d)
-	}
-}
-
-func TestShadowModeOnly(t *testing.T) {
-	ok := Decide("activate-rule-shadow", map[string]any{"name": "visa_new_device", "mode": "shadow", "when": []any{map[string]any{"field": "card_brand"}}})
-	if ok.Route != "needs_approval" {
-		t.Fatalf("%+v", ok)
-	}
-	bad := Decide("activate-rule-shadow", map[string]any{"name": "visa_new_device", "mode": "active", "when": []any{map[string]any{"field": "card_brand"}}})
-	if bad.Route != "no_action" {
-		t.Fatalf("active mode was allow-listed: %+v", bad)
-	}
-}
-
-func TestScaleBounds(t *testing.T) {
-	if Decide("scale-consumer", map[string]any{"service": "settlement", "replicas": 9}).Route != "no_action" {
-		t.Fatal("expected rejection")
-	}
-	if Decide("scale-consumer", map[string]any{"service": "settlement", "replicas": float64(3)}).Route != "needs_approval" {
-		t.Fatal("expected approval for replicas 3")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := Decide(tt.action, tt.args)
+			if d.Route != tt.route {
+				t.Fatalf("route=%q want %q (%+v)", d.Route, tt.route, d)
+			}
+			if tt.tier != 0 && d.Tier != tt.tier {
+				t.Fatalf("tier=%d want %d (%+v)", d.Tier, tt.tier, d)
+			}
+		})
 	}
 }

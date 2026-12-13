@@ -67,7 +67,7 @@ func TestRejectLargeFraudWritesNothing(t *testing.T) {
 func TestDeadlineSurvivesSessionReopen(t *testing.T) {
 	ctx := context.Background()
 	dsn := filepath.Join(t.TempDir(), "disputes.db")
-	svc, err := sessionstore.Open(dsn)
+	svc, err := sessionstore.Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestDeadlineSurvivesSessionReopen(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	svc2, err := sessionstore.Open(dsn)
+	svc2, err := sessionstore.Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

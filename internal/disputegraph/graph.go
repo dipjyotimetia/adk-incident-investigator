@@ -197,7 +197,7 @@ func disputePolicy(opt Options) workflow.Node {
 			id := platform.StateString(ctx, "dispute_id")
 			args := map[string]any{"dispute_id": id, "amount_cents": amount}
 			action := outcome
-			route := "needs_approval"
+			var route string
 			switch {
 			case outcome == "" || outcome == "escalate":
 				route = "no_action"
@@ -249,7 +249,7 @@ func execute(ctx agent.Context, opt Options, in any) (any, error) {
 	}
 	res, err := opt.Client.Apply(ctx, remediate.Request{IncidentID: incident, Action: action, Args: args, Token: tok})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("execute_decision: %w", err)
 	}
 	out["executed"] = res.Applied
 	out["audit_id"] = res.AuditID
@@ -278,7 +278,6 @@ func DefaultTools() (map[string][]tool.Tool, error) {
 	}
 	out := map[string][]tool.Tool{}
 	for _, spec := range specs {
-		spec := spec
 		t, err := functiontool.New(functiontool.Config{Name: spec.name, Description: "Read dispute evidence. Read-only."},
 			func(ctx agent.Context, _ struct {
 				Query    string `json:"query"`

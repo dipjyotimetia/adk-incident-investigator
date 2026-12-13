@@ -2,6 +2,7 @@ package synth
 
 import (
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -12,11 +13,11 @@ import (
 // under one percent, plus one sprinkle of each planted pattern.
 func Corpus() []Txn {
 	var rows []Txn
-	for i := 0; i < 8000; i++ {
+	for i := range 8000 {
 		rows = append(rows, legit(i))
 	}
 	for _, pattern := range Patterns() {
-		for i := 0; i < 4; i++ {
+		for i := range 4 {
 			rows = append(rows, fraudRow(pattern, i))
 		}
 	}
@@ -81,7 +82,7 @@ func LoadPublicCSV(r io.Reader) ([]Txn, error) {
 	var rows []Txn
 	for n := 0; ; n++ {
 		rec, err := cr.Read()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

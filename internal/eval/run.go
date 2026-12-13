@@ -87,6 +87,8 @@ func RunMode(ctx context.Context, f domain.Fault, models graph.Models, mode Mode
 		stubs, err = tools.StubsBlind(f, alertName)
 	case ModeHeldOut:
 		stubs, err = tools.StubsFor(f)
+	case ModeCatalogue:
+		stubs, err = tools.Stubs(f.Name)
 	default:
 		stubs, err = tools.Stubs(f.Name)
 		mode = ModeCatalogue
@@ -221,22 +223,23 @@ func walk(seq func(yield func(*session.Event, error) bool)) (all, reasoning stri
 			prompt += ev.UsageMetadata.PromptTokenCount
 			output += ev.UsageMetadata.CandidatesTokenCount
 		}
-		chunk := ""
+		var chunk strings.Builder
 		if ev.Output != nil {
 			b, _ := json.Marshal(ev.Output)
-			chunk += string(b)
+			chunk.Write(b)
 		}
 		if ev.Content != nil {
 			for _, p := range ev.Content.Parts {
 				if p != nil {
-					chunk += p.Text
+					chunk.WriteString(p.Text)
 				}
 			}
 		}
-		all += chunk
+		piece := chunk.String()
+		all += piece
 		switch name {
 		case "hypothesise", "verify", "postmortem", "propose_action":
-			reasoning += chunk
+			reasoning += piece
 		}
 	}
 	return all, reasoning, steps, prompt, output, rounds, interrupt, nil

@@ -11,7 +11,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -22,10 +22,12 @@ import (
 )
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	ctx := context.Background()
 	app, err := adkapp.Open(ctx)
 	if err != nil {
-		log.Fatal(err)
+		slog.Error("open adk app", "err", err)
+		os.Exit(1)
 	}
 	defer app.Close()
 
@@ -35,7 +37,8 @@ func main() {
 		if v := os.Getenv("ADKWEB_PORT"); v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil {
-				log.Fatal(err)
+				slog.Error("ADKWEB_PORT", "err", err)
+				os.Exit(1)
 			}
 			port = n
 		}
@@ -46,7 +49,7 @@ func main() {
 		if shown == "" {
 			shown = "http://127.0.0.1:" + strconv.Itoa(port)
 		}
-		log.Printf("ADK web UI %s/ui/  (debug trace API is on; do not expose this port on an untrusted network)", strings.TrimRight(shown, "/"))
+		slog.Info("ADK web UI ready", "url", strings.TrimRight(shown, "/")+"/ui/", "note", "debug trace API is on; do not expose this port on an untrusted network")
 	}
 
 	cfg := &launcher.Config{
@@ -55,6 +58,7 @@ func main() {
 	}
 	l := full.NewLauncher()
 	if err := l.Execute(ctx, cfg, args); err != nil {
-		log.Fatalf("adk web: %v\n\n%s", err, l.CommandLineSyntax())
+		slog.Error("adk web", "err", err, "syntax", l.CommandLineSyntax())
+		os.Exit(1)
 	}
 }

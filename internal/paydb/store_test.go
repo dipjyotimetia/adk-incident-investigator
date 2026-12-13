@@ -2,6 +2,7 @@ package paydb
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ import (
 
 func newStore(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "pay.db"), []byte("test-secret"))
+	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "pay.db"), []byte("test-secret"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +35,7 @@ func TestIdempotentAuthorizeAndOutbox(t *testing.T) {
 		t.Fatalf("replay %+v %v", b, err)
 	}
 	req.AmountCents = 1
-	if _, err := s.Authorize(ctx, req); err != ErrIdempotencyConflict {
+	if _, err := s.Authorize(ctx, req); !errors.Is(err, ErrIdempotencyConflict) {
 		t.Fatalf("got %v", err)
 	}
 	n, err := s.OutboxUnpublished(ctx)
@@ -82,7 +83,7 @@ func TestPoisonMessageReachesDLQ(t *testing.T) {
 		t.Fatal(err)
 	}
 	ev := Event{ID: "e1", Type: "PaymentAuthorised", Payload: []byte(`{"order_id":"o","amount_cents":10}`)}
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		if err := s.HandleEvent(ctx, ev); err == nil {
 			t.Fatal("expected retryable failure")
 		}

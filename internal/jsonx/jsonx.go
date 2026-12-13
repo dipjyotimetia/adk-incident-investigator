@@ -4,6 +4,7 @@ package jsonx
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 )
 
@@ -95,8 +96,6 @@ func Truthy(v any) bool {
 // Clone shallow-copies a map.
 func Clone(m map[string]any) map[string]any {
 	out := make(map[string]any, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
+	maps.Copy(out, m)
 	return out
 }

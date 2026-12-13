@@ -16,7 +16,13 @@ type Publisher struct {
 
 // New opens a writer. brokers is a comma-separated list.
 func New(brokers, topic string) *Publisher {
-	parts := strings.Split(brokers, ",")
+	raw := strings.Split(brokers, ",")
+	parts := make([]string, 0, len(raw))
+	for _, b := range raw {
+		if b = strings.TrimSpace(b); b != "" {
+			parts = append(parts, b)
+		}
+	}
 	return &Publisher{w: &kafka.Writer{
 		Addr:                   kafka.TCP(parts...),
 		Topic:                  topic,

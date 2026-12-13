@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,12 +41,16 @@ func New() *Model {
 func (m *Model) SetVerify(statuses ...string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.verify = append([]string(nil), statuses...)
+	m.verify = slices.Clone(statuses)
 	m.verifyIdx = 0
 }
 
 // SetPropose overrides the propose_action JSON.
-func (m *Model) SetPropose(raw string) { m.propose = raw }
+func (m *Model) SetPropose(raw string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.propose = raw
+}
 
 func (m *Model) Name() string { return m.name }
 
@@ -130,8 +135,8 @@ func (m *Model) finalJSON(node, user string, req *model.LLMRequest) string {
 		}
 		return mustJSON(map[string]any{"status": status, "fault": f.Name, "mechanism": f.Mechanism, "hypothesis": f.Summary, "reason": "checked the cited evidence"})
 	case "propose_action":
-		if m.propose != "" {
-			return m.propose
+		if raw := m.proposeOverride(); raw != "" {
+			return raw
 		}
 		f := matchFault(user)
 		args := f.Args
@@ -146,8 +151,8 @@ func (m *Model) finalJSON(node, user string, req *model.LLMRequest) string {
 			"failing_component": f.Component, "evidence_refs": []string{"tool"}, "actions": []string{f.Action},
 		})
 	case "propose_rule":
-		if m.propose != "" {
-			return m.propose
+		if raw := m.proposeOverride(); raw != "" {
+			return raw
 		}
 		return mustJSON(synth.ExpectedRule(patternHint(user)))
 	case "classify_dispute":
@@ -171,6 +176,12 @@ func (m *Model) finalJSON(node, user string, req *model.LLMRequest) string {
 	default:
 		return `{"ok":true}`
 	}
+}
+
+func (m *Model) proposeOverride() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.propose
 }
 
 func (m *Model) nextVerify() string {
@@ -232,11 +243,11 @@ func matchFault(text string) domain.Fault {
 }
 
 func jsonStringField(text, key string) string {
-	i := strings.Index(text, key)
-	if i < 0 {
+	_, after, ok := strings.Cut(text, key)
+	if !ok {
 		return ""
 	}
-	rest := strings.TrimLeft(text[i+len(key):], `\": `)
+	rest := strings.TrimLeft(after, `\": `)
 	var b strings.Builder
 	for _, r := range rest {
 		if r == '"' || r == '\\' {

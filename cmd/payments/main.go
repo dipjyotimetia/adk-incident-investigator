@@ -4,29 +4,35 @@ package main
 import (
 	"context"
 	"flag"
-	"log"
-	"net/http"
+	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/dipjyoti-metia/incident-investigator/internal/paydb"
 	"github.com/dipjyoti-metia/incident-investigator/internal/payhttp"
 	"github.com/dipjyoti-metia/incident-investigator/internal/queue"
+	"github.com/dipjyoti-metia/incident-investigator/internal/runhttp"
 )
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	role := flag.String("role", env("ROLE", "all"), "auth, relay, settlement, saga, remediation, or all")
 	addr := flag.String("addr", env("ADDR", ":8090"), "listen address")
 	flag.Parse()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	dsn := env("PAYMENTS_DSN", "file:payments.db?_pragma=busy_timeout(5000)")
 	secret := []byte(env("APPROVAL_HMAC_SECRET", "dev-only-change-me"))
-	store, err := paydb.Open(dsn, secret)
+	store, err := paydb.Open(ctx, dsn, secret)
 	if err != nil {
-		log.Fatal(err)
+		slog.Error("open payments store", "err", err)
+		os.Exit(1)
 	}
 	defer store.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	if *role == "relay" || *role == "all" {
 		go relayLoop(ctx, store)
 	}
@@ -34,9 +40,10 @@ func main() {
 		go settleLoop(ctx, store)
 	}
 	srv := payhttp.Server{Store: store, DemoInject: os.Getenv("DEMO_INJECT") == "1"}
-	log.Printf("payments role=%s listening on %s", *role, *addr)
-	if err := http.ListenAndServe(*addr, srv.Handler()); err != nil {
-		log.Fatal(err)
+	slog.Info("payments listening", "role", *role, "addr", *addr)
+	if err := runhttp.ListenAndServe(ctx, *addr, srv.Handler()); err != nil {
+		slog.Error("serve", "err", err)
+		os.Exit(1)
 	}
 }
 
@@ -47,7 +54,7 @@ func relayLoop(ctx context.Context, store *paydb.Store) {
 		p := queue.New(brokers, env("PAYMENTS_TOPIC", "payments.events"))
 		defer p.Close()
 		pub = p.Publish
-		log.Printf("outbox relay publishing to kafka %s", brokers)
+		slog.Info("outbox relay publishing to kafka", "brokers", brokers)
 	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -57,7 +64,7 @@ func relayLoop(ctx context.Context, store *paydb.Store) {
 			return
 		case <-tick.C:
 			if _, err := store.RelayOnce(ctx, pub); err != nil {
-				log.Printf("relay: %v", err)
+				slog.Error("relay", "err", err)
 			}
 		}
 	}
@@ -72,7 +79,7 @@ func settleLoop(ctx context.Context, store *paydb.Store) {
 			return
 		case <-tick.C:
 			if _, err := store.ConsumeInbound(ctx, 50); err != nil {
-				log.Printf("settle: %v", err)
+				slog.Error("settle", "err", err)
 			}
 		}
 	}

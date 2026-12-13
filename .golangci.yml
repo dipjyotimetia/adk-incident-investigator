@@ -1,0 +1,72 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard
+  enable:
+    - errorlint
+    - exhaustive
+    - intrange
+    - misspell
+    - modernize
+    - noctx
+    - revive
+    - sloglint
+    - unconvert
+    - unparam
+    - usestdlibvars
+  settings:
+    exhaustive:
+      default-signifies-exhaustive: true
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: exported
+        - name: if-return
+        - name: increment-decrement
+        - name: var-naming
+        - name: package-comments
+        - name: range
+        - name: receiver-naming
+        - name: time-naming
+        - name: unexported-return
+        - name: indent-error-flow
+        - name: errorf
+    sloglint:
+      key-naming-case: snake
+      msg-style: lowercased
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters:
+          - unparam
+          - errcheck
+      # Drivers are registered for database/sql; the blank import is the API.
+      - path: internal/(paydb|scheduler)/store\.go
+        linters:
+          - revive
+        text: "blank-imports"
+      # Evidence tools and workflow routers convert transport errors into
+      # domain findings / route labels rather than failing the node.
+      - path: internal/(tools|graph|fraudgraph|disputegraph)/
+        linters:
+          - nilerr
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

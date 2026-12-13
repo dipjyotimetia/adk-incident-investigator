@@ -74,10 +74,10 @@ func WindowSummary(pattern string) map[string]any {
 
 func generate(pattern string, _ int64) []Txn {
 	var rows []Txn
-	for i := 0; i < 60; i++ {
+	for i := range 60 {
 		rows = append(rows, legit(i))
 	}
-	for i := 0; i < 24; i++ {
+	for i := range 24 {
 		rows = append(rows, fraudRow(pattern, i))
 	}
 	return rows

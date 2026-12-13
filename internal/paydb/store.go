@@ -12,16 +12,16 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/dipjyoti-metia/incident-investigator/internal/domain"
 	"github.com/dipjyoti-metia/incident-investigator/internal/policy"
 	"github.com/dipjyoti-metia/incident-investigator/internal/remediate"
 	"github.com/dipjyoti-metia/incident-investigator/internal/token"
-	_ "github.com/glebarez/sqlite"
 	"github.com/google/uuid"
-	_ "github.com/jackc/pgx/v5/stdlib"
+
+	_ "github.com/glebarez/sqlite"     // SQLite driver for database/sql
+	_ "github.com/jackc/pgx/v5/stdlib" // Postgres driver for database/sql
 )
 
 // Store is the shared payments database.
@@ -30,11 +30,10 @@ type Store struct {
 	pg     bool
 	secret []byte
 	now    func() time.Time
-	mu     sync.Mutex
 }
 
 // Open opens SQLite or Postgres and migrates.
-func Open(dsn string, secret []byte) (*Store, error) {
+func Open(ctx context.Context, dsn string, secret []byte) (*Store, error) {
 	driver := "sqlite"
 	pg := false
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
@@ -43,15 +42,19 @@ func Open(dsn string, secret []byte) (*Store, error) {
 	}
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open payments db: %w", err)
 	}
 	if !pg {
 		db.SetMaxOpenConns(1)
 	}
-	s := &Store{db: db, pg: pg, secret: secret, now: time.Now}
-	if err := s.migrate(); err != nil {
+	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return nil, err
+		return nil, fmt.Errorf("ping payments db: %w", err)
+	}
+	s := &Store{db: db, pg: pg, secret: secret, now: time.Now}
+	if err := s.migrate(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate payments db: %w", err)
 	}
 	return s, nil
 }
@@ -77,7 +80,7 @@ func (s *Store) q(query string) string {
 	return b.String()
 }
 
-func (s *Store) migrate() error {
+func (s *Store) migrate(ctx context.Context) error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS idempotency (key TEXT PRIMARY KEY, request_hash TEXT NOT NULL, response TEXT NOT NULL, created_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, topic TEXT NOT NULL, event_id TEXT NOT NULL, event_type TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL, sent_at TEXT)`,
@@ -97,12 +100,12 @@ func (s *Store) migrate() error {
 		`CREATE TABLE IF NOT EXISTS dispute_actions (id TEXT PRIMARY KEY, dispute_id TEXT NOT NULL, action TEXT NOT NULL, amount_cents INTEGER NOT NULL, created_at TEXT NOT NULL)`,
 	}
 	for _, stmt := range stmts {
-		if _, err := s.db.Exec(stmt); err != nil {
+		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("migrate: %w", err)
 		}
 	}
-	_, _ = s.db.Exec(`INSERT INTO settings (key, value) VALUES ('settlement_replicas', '1')`)
-	_, _ = s.db.Exec(`INSERT INTO settings (key, value) VALUES ('consumer_paused', '0')`)
+	_, _ = s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES ('settlement_replicas', '1')`)
+	_, _ = s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES ('consumer_paused', '0')`)
 	return nil
 }
 
@@ -286,7 +289,7 @@ func (s *Store) RelayOnce(ctx context.Context, pub Publisher) (RelayResult, erro
 		if s.Flag(ctx, "schemaVersionSkew") {
 			payload = []byte(`{"schema_version":2}`)
 		}
-		for i := 0; i < copies; i++ {
+		for range copies {
 			if pub != nil {
 				if err := pub(ctx, r.eventType, r.eventID, payload); err != nil {
 					return RelayResult{Published: n}, err
