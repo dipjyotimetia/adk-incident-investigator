@@ -10,7 +10,8 @@ RUN CGO_ENABLED=0 go build -o /out/investigator ./cmd/investigator \
     && CGO_ENABLED=0 go build -o /out/eval ./cmd/eval \
     && CGO_ENABLED=0 go build -o /out/fraud ./cmd/fraud \
     && CGO_ENABLED=0 go build -o /out/dispute ./cmd/dispute \
-    && CGO_ENABLED=0 go build -o /out/scheduler ./cmd/scheduler
+    && CGO_ENABLED=0 go build -o /out/scheduler ./cmd/scheduler \
+    && CGO_ENABLED=0 go build -o /out/adkweb ./cmd/adkweb
 
 FROM debian:trixie-slim
 RUN apt-get update \

@@ -1,6 +1,6 @@
 export PATH := /usr/local/go/bin:$(PATH)
 
-.PHONY: test build up otel-demo eval ui smoke-live ci-up
+.PHONY: test build up otel-demo eval ui web smoke-live ci-up
 
 test:
 	go test ./...
@@ -15,6 +15,7 @@ build:
 	go build -o bin/dispute ./cmd/dispute
 	go build -o bin/scheduler ./cmd/scheduler
 	go build -o bin/smoke ./cmd/smoke
+	go build -o bin/adkweb ./cmd/adkweb
 
 eval:
 	go run ./cmd/eval -mode mock
@@ -28,6 +29,11 @@ otel-demo:
 
 ui:
 	cd web && npm start
+
+# ADK web UI for all three agents. Mock model unless ANTHROPIC_API_KEY is set.
+# Open http://127.0.0.1:8088/ui/
+web:
+	STUB_FAULT=$${STUB_FAULT:-poisonMessage} go run ./cmd/adkweb
 
 # One live Claude investigation, one fraud proposal, and one dispute.
 # Refuses to run when ANTHROPIC_API_KEY is unset. The key is not printed.

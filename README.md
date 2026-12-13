@@ -182,6 +182,42 @@ cd web && npm start
 
 It listens on `:5173` and reads `INVESTIGATOR_URL` (default `http://127.0.0.1:8080`). Node 22 or newer is enough; the script uses type stripping, so there is no compile step.
 
+### ADK web UI
+
+`make web` starts the ADK Go web UI, the same `web webui api` launcher as Python's `adk web`. It listens on http://127.0.0.1:8088/ui/ and does not use ports 8081 or 8082. With no `ANTHROPIC_API_KEY` it uses the mock model and stub evidence for `poisonMessage`. Set the key and leave `INVESTIGATOR_MODEL` unset to use Claude. Sessions are stored in `adkweb-sessions.db` unless `SESSION_DSN` points at Postgres.
+
+```bash
+make web
+```
+
+`make up` also starts an `adkweb` container on the same URL, reading the MCP servers and the remediation API. The dropdown lists `incident_investigator`, `fraud_rule_proposer`, and `card_dispute_resolver`.
+
+Pick an agent, open a session, and send one of these prompts.
+
+Incident investigator. The five evidence nodes run in parallel. The event list shows `traces_evidence`, `metrics_evidence`, `logs_evidence`, `kafka_evidence`, and `flags_evidence` before the run pauses. Open the trace side panel to see that fan-out. When the approval card appears, submit this JSON, then the signed `replay-dlq` call runs:
+
+```text
+{"alertname":"SettlementDLQDepth","service":"settlement","summary":"DLQ depth is above zero"}
+```
+
+```json
+{"approved":"true","approver":"oncall"}
+```
+
+Fraud rule proposer. This proposes a shadow rule for the seeded new-device pattern and pauses for an analyst:
+
+```json
+{"pattern":"visa_new_device"}
+```
+
+Card dispute resolver. The large fraud case drafts a chargeback and pauses because the amount is above the auto-approval threshold:
+
+```json
+{"id":"dsp-fraud-large"}
+```
+
+Use `{"approved":"false","approver":"oncall"}` to reject. Rejection writes nothing. The debug trace API is on for the graph panel. Do not publish port 8088 on an untrusted network.
+
 ### Docker Compose
 
 ```bash

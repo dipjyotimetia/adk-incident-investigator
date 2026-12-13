@@ -158,6 +158,35 @@ services:
       payments:
         condition: service_started
 
+  adkweb:
+    build: { context: ../.., dockerfile: Dockerfile }
+    command: ["adkweb"]
+    environment:
+      ADKWEB_PORT: "8088"
+      ADKWEB_HOST: "0.0.0.0"
+      ADKWEB_PUBLIC_ORIGIN: "http://127.0.0.1:8088"
+      INVESTIGATOR_MODEL: ${INVESTIGATOR_MODEL:-mock}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      MODEL_HAIKU: ${MODEL_HAIKU:-claude-haiku-5-5}
+      MODEL_SONNET: ${MODEL_SONNET:-claude-sonnet-5-5}
+      MODEL_OPUS: ${MODEL_OPUS:-claude-opus-5-5}
+      SESSION_DSN: postgres://investigator:investigator@postgres:5432/sessions?sslmode=disable
+      APPROVAL_HMAC_SECRET: ${APPROVAL_HMAC_SECRET:-dev-only-change-me}
+      REMEDIATION_URL: http://payments:8090
+      MCP_TRACES_URL: http://mcp-traces:8091/mcp
+      MCP_METRICS_URL: http://mcp-metrics:8092/mcp
+      MCP_LOGS_URL: http://mcp-logs:8093/mcp
+      MCP_KAFKA_URL: http://mcp-kafka:8094/mcp
+      MCP_FLAGS_URL: http://mcp-flags:8095/mcp
+      JAEGER_URL: http://jaeger:16686
+      PROMETHEUS_URL: http://prometheus:9090
+    ports: ["8088:8088"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      payments:
+        condition: service_started
+
   fraud:
     build: { context: ../.., dockerfile: Dockerfile }
     command: ["fraud"]

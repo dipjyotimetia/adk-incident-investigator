@@ -6,6 +6,7 @@ package platform
 import (
 	"fmt"
 
+	"github.com/dipjyoti-metia/incident-investigator/internal/jsonx"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/agent/llmagent"
 	"google.golang.org/adk/v2/model"
@@ -61,6 +62,11 @@ func replyFields(reply any) (approved, approver string) {
 	switch m := reply.(type) {
 	case map[string]any:
 		return text(m["approved"]), text(m["approver"])
+	case string:
+		if parsed := jsonx.ParseObject(m); parsed != nil {
+			return text(parsed["approved"]), text(parsed["approver"])
+		}
+		return text(m), ""
 	default:
 		return text(reply), ""
 	}
