@@ -13,7 +13,8 @@ import (
 var Fields = map[string]bool{
 	"card_brand": true, "amount_cents": true, "merchant_country": true,
 	"channel": true, "device_new": true, "customer_age_days": true,
-	"mcc": true, "auth_count_10m": true,
+	"mcc": true, "auth_count_10m": true, "hour": true, "refunds_7d": true,
+	"hop_count": true, "geo_country": true,
 }
 
 // Ops a clause may use.

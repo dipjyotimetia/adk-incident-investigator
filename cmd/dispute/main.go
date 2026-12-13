@@ -10,6 +10,7 @@ import (
 	"github.com/dipjyoti-metia/incident-investigator/internal/disputegraph"
 	"github.com/dipjyoti-metia/incident-investigator/internal/mockmodel"
 	"github.com/dipjyoti-metia/incident-investigator/internal/remediate"
+	"github.com/dipjyoti-metia/incident-investigator/internal/scheduler"
 	"github.com/dipjyoti-metia/incident-investigator/internal/server"
 	"github.com/dipjyoti-metia/incident-investigator/internal/sessionstore"
 	"google.golang.org/adk/v2/model"
@@ -34,11 +35,17 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	svc, err := sessionstore.Open(env("SESSION_DSN", "file:dispute-sessions.db?_pragma=busy_timeout(5000)"))
+	dsn := env("SESSION_DSN", "file:dispute-sessions.db?_pragma=busy_timeout(5000)")
+	svc, err := sessionstore.Open(dsn)
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv, err := server.New(server.Config{AppName: "card-dispute-resolver", UserID: "analyst", Service: svc, Agent: root})
+	// Same database as the session history. The scheduler process scans this table.
+	deadlines, err := scheduler.Open(env("SCHEDULER_DSN", dsn))
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv, err := server.New(server.Config{AppName: "card-dispute-resolver", UserID: "analyst", Service: svc, Agent: root, Deadlines: deadlines})
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -161,6 +161,16 @@ func intakeFn(ctx agent.Context, opt Options, in any) (any, error) {
 	}
 	txnTime := opt.Now().Add(-time.Duration(days) * 24 * time.Hour)
 	deadline := txnTime.Add(time.Duration(opt.DeadlineDays) * 24 * time.Hour).UTC().Format(time.RFC3339)
+	// A scheduler wake reopens this session with the deadline that was stored
+	// at intake. Recomputing from the current clock would push the due time
+	// forward and deadline_check would not see the case as due.
+	if jsonx.Field(m, "wake") == "deadline" {
+		if raw := jsonx.Field(m, "deadline"); raw != "" {
+			if _, err := time.Parse(time.RFC3339, raw); err == nil {
+				deadline = raw
+			}
+		}
+	}
 	_ = ctx.State().Set("dispute_id", id)
 	_ = ctx.State().Set("dispute_deadline", deadline)
 	_ = ctx.State().Set("incident_id", id)

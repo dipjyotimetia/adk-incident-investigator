@@ -5,6 +5,7 @@ package sessionstore
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"google.golang.org/adk/v2/session"
@@ -32,8 +33,19 @@ func Open(dsn string) (session.Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("session database: %w", err)
 	}
-	if err := database.AutoMigrate(svc); err != nil {
-		return nil, fmt.Errorf("session migrate: %w", err)
+	// Fraud and dispute migrate the same tables at startup. Postgres can
+	// reject the loser with a duplicate pg_type. The type is committed by
+	// the winner, so a short retry succeeds.
+	var migrateErr error
+	for attempt := 0; attempt < 8; attempt++ {
+		migrateErr = database.AutoMigrate(svc)
+		if migrateErr == nil || !strings.Contains(migrateErr.Error(), "SQLSTATE 23505") {
+			break
+		}
+		time.Sleep(time.Duration(40*(attempt+1)) * time.Millisecond)
+	}
+	if migrateErr != nil {
+		return nil, fmt.Errorf("session migrate: %w", migrateErr)
 	}
 	return svc, nil
 }

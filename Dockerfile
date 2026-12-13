@@ -9,7 +9,8 @@ RUN CGO_ENABLED=0 go build -o /out/investigator ./cmd/investigator \
     && CGO_ENABLED=0 go build -o /out/approve ./cmd/approve \
     && CGO_ENABLED=0 go build -o /out/eval ./cmd/eval \
     && CGO_ENABLED=0 go build -o /out/fraud ./cmd/fraud \
-    && CGO_ENABLED=0 go build -o /out/dispute ./cmd/dispute
+    && CGO_ENABLED=0 go build -o /out/dispute ./cmd/dispute \
+    && CGO_ENABLED=0 go build -o /out/scheduler ./cmd/scheduler
 
 FROM debian:bookworm-slim
 RUN apt-get update \

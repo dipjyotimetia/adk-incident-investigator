@@ -10,7 +10,7 @@ services:
       POSTGRES_PASSWORD: investigator
       POSTGRES_DB: payments
     volumes:
-      - ./postgres/init.sql:/docker-entrypoint-initdb.d/01-sessions.sql:ro
+      - ../postgres/init.sql:/docker-entrypoint-initdb.d/01-sessions.sql:ro
     ports:
       - "5432:5432"
     healthcheck:
@@ -24,7 +24,8 @@ services:
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      # Controller must not advertise 0.0.0.0. Kafka 3.9 rejects that during storage format.
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://kafka:9093
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
@@ -47,8 +48,8 @@ services:
   prometheus:
     image: prom/prometheus:v2.55.1
     volumes:
-      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ../prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
     ports:
       - "9090:9090"
     depends_on:
@@ -57,7 +58,7 @@ services:
   alertmanager:
     image: prom/alertmanager:v0.28.0
     volumes:
-      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ../alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
     command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
     ports:
       - "9093:9093"
@@ -155,6 +156,44 @@ services:
       postgres:
         condition: service_healthy
       payments:
+        condition: service_started
+
+  fraud:
+    build: { context: ../.., dockerfile: Dockerfile }
+    command: ["fraud"]
+    environment:
+      ADDR: ":8081"
+      INVESTIGATOR_MODEL: mock
+      SESSION_DSN: postgres://investigator:investigator@postgres:5432/sessions?sslmode=disable
+      APPROVAL_HMAC_SECRET: ${APPROVAL_HMAC_SECRET:-dev-only-change-me}
+      REMEDIATION_URL: http://payments:8090
+    ports: ["8081:8081"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  dispute:
+    build: { context: ../.., dockerfile: Dockerfile }
+    command: ["dispute"]
+    environment:
+      ADDR: ":8082"
+      INVESTIGATOR_MODEL: mock
+      SESSION_DSN: postgres://investigator:investigator@postgres:5432/sessions?sslmode=disable
+      APPROVAL_HMAC_SECRET: ${APPROVAL_HMAC_SECRET:-dev-only-change-me}
+      REMEDIATION_URL: http://payments:8090
+    ports: ["8082:8082"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  scheduler:
+    build: { context: ../.., dockerfile: Dockerfile }
+    command: ["scheduler"]
+    environment:
+      SCHEDULER_DSN: postgres://investigator:investigator@postgres:5432/sessions?sslmode=disable
+      DISPUTE_URL: http://dispute:8082
+    depends_on:
+      dispute:
         condition: service_started
 
   # Optional split of the payments process. Leave this profile off unless you

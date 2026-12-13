@@ -218,11 +218,51 @@ func disputeIn(text string) synth.Dispute {
 
 func matchFault(text string) domain.Fault {
 	for _, f := range domain.Faults {
-		if strings.Contains(text, f.Name) || strings.Contains(text, f.Mechanism) {
+		if f.Name != "" && strings.Contains(text, f.Name) {
+			return f
+		}
+		if f.Mechanism != "" && strings.Contains(text, f.Mechanism) {
 			return f
 		}
 	}
+	if mech := jsonStringField(text, "mechanism"); mech != "" {
+		return faultFromMechanism(mech)
+	}
 	return domain.Fault{Name: "", Mechanism: "unknown", Action: "none", Summary: "evidence did not name a known fault", Component: "unknown"}
+}
+
+func jsonStringField(text, key string) string {
+	i := strings.Index(text, key)
+	if i < 0 {
+		return ""
+	}
+	rest := strings.TrimLeft(text[i+len(key):], `\": `)
+	var b strings.Builder
+	for _, r := range rest {
+		if r == '"' || r == '\\' {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func faultFromMechanism(mech string) domain.Fault {
+	f := domain.Fault{Name: "heldout", Mechanism: mech, Summary: mech}
+	switch {
+	case strings.Contains(mech, "outbox"):
+		f.Action = "restart-service"
+		f.Component = "outbox-relay"
+		f.Args = map[string]any{"service": "outbox-relay"}
+	case strings.Contains(mech, "capture"):
+		f.Action = "run-saga-compensation"
+		f.Component = "payment-auth"
+		f.Args = map[string]any{"reason": "capture diverged"}
+	default:
+		f.Action = "none"
+		f.Component = "unknown"
+	}
+	return f
 }
 
 func nodeOf(req *model.LLMRequest) string {

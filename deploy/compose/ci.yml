@@ -1,0 +1,95 @@
+# Slim stack for CI: Postgres, payments, and the three agents on the mock model.
+# No Kafka, Jaeger, or Prometheus. Evidence tools read PAYMENTS_URL directly.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: investigator
+      POSTGRES_PASSWORD: investigator
+      POSTGRES_DB: payments
+    volumes:
+      - ../postgres/init.sql:/docker-entrypoint-initdb.d/01-sessions.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U investigator -d payments"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  payments:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    command: ["payments", "-role", "all"]
+    environment:
+      ADDR: ":8090"
+      PAYMENTS_DSN: postgres://investigator:investigator@postgres:5432/payments?sslmode=disable
+      APPROVAL_HMAC_SECRET: dev-only-change-me
+      DEMO_INJECT: "1"
+    ports: ["8090:8090"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  investigator:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    command: ["investigator"]
+    environment:
+      ADDR: ":8080"
+      INVESTIGATOR_MODEL: mock
+      SESSION_DSN: postgres://investigator:investigator@postgres:5432/sessions?sslmode=disable
+      APPROVAL_HMAC_SECRET: dev-only-change-me
+      REMEDIATION_URL: http://payments:8090
+      STUB_FAULT: poisonMessage
+    ports: ["8080:8080"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  fraud:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    command: ["fraud"]
+    environment:
+      ADDR: ":8081"
+      INVESTIGATOR_MODEL: mock
+      SESSION_DSN: postgres://investigator:investigator@postgres:5432/sessions?sslmode=disable
+      APPROVAL_HMAC_SECRET: dev-only-change-me
+      REMEDIATION_URL: http://payments:8090
+    ports: ["8081:8081"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  dispute:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    command: ["dispute"]
+    environment:
+      ADDR: ":8082"
+      INVESTIGATOR_MODEL: mock
+      SESSION_DSN: postgres://investigator:investigator@postgres:5432/sessions?sslmode=disable
+      APPROVAL_HMAC_SECRET: dev-only-change-me
+      REMEDIATION_URL: http://payments:8090
+    ports: ["8082:8082"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  scheduler:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    command: ["scheduler"]
+    environment:
+      SCHEDULER_DSN: postgres://investigator:investigator@postgres:5432/sessions?sslmode=disable
+      DISPUTE_URL: http://dispute:8082
+    depends_on:
+      postgres:
+        condition: service_healthy
+      dispute:
+        condition: service_started

@@ -1,6 +1,6 @@
 export PATH := /usr/local/go/bin:$(PATH)
 
-.PHONY: test build up otel-demo eval ui
+.PHONY: test build up otel-demo eval ui smoke-live ci-up
 
 test:
 	go test ./...
@@ -13,6 +13,8 @@ build:
 	go build -o bin/eval ./cmd/eval
 	go build -o bin/fraud ./cmd/fraud
 	go build -o bin/dispute ./cmd/dispute
+	go build -o bin/scheduler ./cmd/scheduler
+	go build -o bin/smoke ./cmd/smoke
 
 eval:
 	go run ./cmd/eval -mode mock
@@ -26,3 +28,13 @@ otel-demo:
 
 ui:
 	cd web && npm start
+
+# One live Claude investigation, one fraud proposal, and one dispute.
+# Refuses to run when ANTHROPIC_API_KEY is unset. The key is not printed.
+smoke-live:
+	@if [ -z "$$ANTHROPIC_API_KEY" ]; then echo "ANTHROPIC_API_KEY is not set; live smoke was not sent"; exit 2; fi
+	go run ./cmd/smoke
+
+ci-up:
+	docker compose -f deploy/compose/ci.yml up --build -d
+	bash scripts/ci-mock-flow.sh

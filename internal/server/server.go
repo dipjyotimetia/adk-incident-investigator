@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dipjyoti-metia/incident-investigator/internal/alert"
+	"github.com/dipjyoti-metia/incident-investigator/internal/scheduler"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/session"
@@ -28,20 +29,22 @@ var uiFS embed.FS
 
 // Server runs the graph and remembers paused approvals in the session service.
 type Server struct {
-	app     string
-	user    string
-	svc     session.Service
-	runner  *runner.Runner
-	mu      sync.Mutex
-	running map[string]struct{}
+	app       string
+	user      string
+	svc       session.Service
+	runner    *runner.Runner
+	deadlines *scheduler.Store
+	mu        sync.Mutex
+	running   map[string]struct{}
 }
 
 // Config wires the server. Agent is the investigator graph.
 type Config struct {
-	AppName string
-	UserID  string
-	Service session.Service
-	Agent   agent.Agent
+	AppName   string
+	UserID    string
+	Service   session.Service
+	Agent     agent.Agent
+	Deadlines *scheduler.Store
 }
 
 // New builds the runner.
@@ -59,7 +62,7 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{app: cfg.AppName, user: cfg.UserID, svc: cfg.Service, runner: r, running: map[string]struct{}{}}, nil
+	return &Server{app: cfg.AppName, user: cfg.UserID, svc: cfg.Service, runner: r, deadlines: cfg.Deadlines, running: map[string]struct{}{}}, nil
 }
 
 // Handler is the public HTTP API and the embedded approval page.
@@ -152,11 +155,56 @@ func (s *Server) startCase(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		s.noteDeadline(ctx, id, view)
 		writeJSON(w, http.StatusOK, view)
 		return
 	}
-	go func() { _, _ = s.run(context.Background(), id, msg) }()
+	go func() {
+		view, err := s.run(context.Background(), id, msg)
+		if err == nil {
+			s.noteDeadline(context.Background(), id, view)
+		}
+	}()
 	writeJSON(w, http.StatusAccepted, map[string]string{"session_id": id, "status": "started"})
+}
+
+// noteDeadline records a future dispute deadline in the shared store.
+// A past deadline was already handled by deadline_check on this run.
+// Schedule is a no-op when the case id is already present.
+func (s *Server) noteDeadline(ctx context.Context, id string, view View) {
+	if s.deadlines == nil {
+		return
+	}
+	due, ok := deadlineIn(view)
+	if !ok || !due.After(time.Now()) {
+		return
+	}
+	_ = s.deadlines.Schedule(ctx, scheduler.Job{
+		ID: id, AppName: s.app, UserID: s.user, SessionID: id, Due: due,
+	})
+}
+
+func deadlineIn(view View) (time.Time, bool) {
+	var found time.Time
+	ok := false
+	for _, out := range view.Outputs {
+		raw, err := json.Marshal(out)
+		if err != nil {
+			continue
+		}
+		var m map[string]any
+		if json.Unmarshal(raw, &m) != nil {
+			continue
+		}
+		s, _ := m["deadline"].(string)
+		t, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			continue
+		}
+		found = t
+		ok = true
+	}
+	return found, ok
 }
 
 func firstString(m map[string]any, keys ...string) string {
@@ -311,7 +359,7 @@ func (s *Server) view(ctx context.Context, id string) (View, error) {
 			v.Proposal = ev.RequestedInput.Payload
 			v.Status = "awaiting_approval"
 		}
-		if name == "postmortem" || name == "execute_action" {
+		if name == "postmortem" || name == "execute_action" || name == "report" {
 			finishedAt = i
 		}
 		i++

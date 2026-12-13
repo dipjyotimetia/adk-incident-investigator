@@ -51,7 +51,7 @@ Two more graphs sit on the same shell: `internal/platform` (route, pass, human-a
 
 ### Fraud and scam rule proposer
 
-CommBank's pattern: the agent proposes a rule, an analyst approves it, and only then does a fixed policy store it. The rule language is a conjunction of field comparisons (`eq`, `neq`, `gt`, `gte`, `lt`, `lte` on `card_brand`, `amount_cents`, `merchant_country`, `channel`, `device_new`, `customer_age_days`, `mcc`, `auth_count_10m`). There is no disjunction and no code. A code node backtests the rule on held-out labelled payments and reports precision, recall, false-positive rate, and customer friction (the share of legitimate payments the rule would alert). The gate is precision at least 0.85, at least five true positives, and a false-positive rate of at most 0.05. Only then does the graph pause for an analyst. The only write is `activate-rule-shadow`. `mode=active` is rejected by policy. The rule does not block customers.
+CommBank's pattern: the agent proposes a rule, an analyst approves it, and only then does a fixed policy store it. The rule language is a conjunction of field comparisons (`eq`, `neq`, `gt`, `gte`, `lt`, `lte` on `card_brand`, `amount_cents`, `merchant_country`, `channel`, `device_new`, `customer_age_days`, `mcc`, `auth_count_10m`, `hour`, `refunds_7d`, `hop_count`, `geo_country`). There is no disjunction and no code. A code node backtests the rule on held-out labelled payments and reports precision, recall, false-positive rate, and customer friction (the share of legitimate payments the rule would alert). The gate is precision at least 0.85, at least five true positives, and a false-positive rate of at most 0.05. Only then does the graph pause for an analyst. The only write is `activate-rule-shadow`. `mode=active` is rejected by policy. The rule does not block customers.
 
 ```mermaid
 flowchart TD
@@ -72,7 +72,9 @@ flowchart TD
 
 `POST /api/cases?wait=1` with `{"pattern":"visa_new_device"}` on the fraud process (`cmd/fraud`, port 8081). The other planted patterns are `velocity_burst` and `mule_country`.
 
-Santander AI Lab's [gen-fraud-graph](https://github.com/SantanderAI/gen-fraud-graph) is Apache-2.0 and generates synthetic account/transaction graphs for graph-neural-network fraud rings. It is not on PyPI, and its output is not a labelled card-rule table this backtest can score. This repo does not vendor it. `internal/synth` plants the three patterns above with a fixed seed. Training-window tools show a pattern hint and a few unlabelled examples. Held-out labels stay in the backtest.
+Santander AI Lab's [gen-fraud-graph](https://github.com/SantanderAI/gen-fraud-graph) is Apache-2.0 and generates synthetic account/transaction graphs for graph-neural-network fraud rings. It is not on PyPI, and its output is not a labelled card-rule table this backtest can score. This repo does not vendor it.
+
+`internal/synth` is the default and it is deterministic. The backtest slice plants seven patterns: new-device high-amount visa, auth velocity, a country mule, account takeover, card testing (many tiny auths), refund abuse, and a mule chain. Background traffic uses several merchant categories, a coarse amount ladder, time of day, device and geo fields, label noise on a small slice of legitimate rows, and a different hour for planted fraud in the held-out third of each pattern (concept drift). `Corpus` keeps labelled fraud under one percent. An optional `LoadPublicCSV` reader accepts the ULB / Worldline credit-card file (`Time`, `Amount`, `Class`) if you already have it. That file is the [Kaggle mlg-ulb/creditcardfraud](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) dataset, published under the Open Database License (ODbL). It is not downloaded or committed here.
 
 A rule proposal is one Haiku tool turn plus one Sonnet draft. At the public list prices that is well under the incident graph: on the order of **$0.05 to $0.15** if the tool payload stays small. The mock eval records token counts and does not call Anthropic.
 
@@ -108,7 +110,9 @@ flowchart TD
 
 `cmd/dispute` listens on 8082. `POST /api/cases?wait=1` with `{"id":"dsp-fraud-large"}`. The labelled cases live in `internal/synth.Disputes`.
 
-Deadlines are durable as data, not as a timer. Intake writes the deadline onto the session event, and a reopened SQLite session still has it. ADK Go v2 does not schedule a wake-up when that time arrives, and `ctx.State()` keys set inside a function node are reliable for the rest of the run but are not what the reopen test reads. A restarted process does not resume the graph by itself. Something has to call the case again; `deadline_check` then escalates with no money movement.
+`cmd/scheduler` is the wake-up. When a dispute case is opened, the dispute service inserts one row into `deadline_jobs` in the same SQLite or Postgres database as the session history (`SCHEDULER_DSN`, defaulting to `SESSION_DSN`). The worker scans that table on startup and every 15 seconds. A due job is leased to one worker. Completion is a conditional update, so a second worker or a restart after a successful wake does not run it again. A crash before completion expires the lease and a later scan retries it once. The wake posts `{"id":"...","wake":"deadline","deadline":"<stored due time>"}` to the dispute service, which reopens that session. Intake keeps the stored deadline, and `deadline_check` runs against it.
+
+On GCP, prefer Cloud Tasks: enqueue one task per case with the task name set to the case id and the schedule time set to the deadline. Task names are idempotent, which is the same single-run guarantee as the lease table. Cloud Scheduler is the fallback if you only want a periodic scan: hit an authenticated `POST` that runs one `RunOnce`. Either way the container still uses the same table when you are not on GCP.
 
 Four Haiku evidence nodes plus two Sonnet drafts is smaller than a full incident investigation. Order of magnitude **$0.15 to $0.40** per case at list prices, before thinking tokens. Same caveat as the incident graph: thinking bills as output, and these models reject a disabled budget.
 
@@ -185,7 +189,7 @@ cp .env.example .env
 make up
 ```
 
-That builds one image and starts Postgres, Kafka, Jaeger, Prometheus, Alertmanager, the payments process, five read-only MCP servers, and the investigator. Alertmanager posts to `/webhook/alertmanager`. With no `ANTHROPIC_API_KEY`, the investigator stays on the mock model.
+That builds one image and starts Postgres, Kafka, Jaeger, Prometheus, Alertmanager, the payments process, five read-only MCP servers, the investigator, the fraud-rule proposer, the dispute resolver, and the deadline scheduler. Alertmanager posts to `/webhook/alertmanager`. With no `ANTHROPIC_API_KEY`, the investigator stays on the mock model. The investigator in this stack reads the MCP servers. `make ci-up` is the smaller stack CI runs: Postgres, payments, and the three agents on stub evidence, then one mock scenario each (inject the fault, wait for the approval pause, approve, execute).
 
 `make up` uses `.env.example`, whose HMAC secret is the local placeholder. For anything you leave running, set `APPROVAL_HMAC_SECRET` in `.env`.
 
@@ -227,7 +231,15 @@ Fault flags, all off by default: `duplicateEvents`, `settlementSlowConsumer`, `p
 
 ## Evals
 
-`go test ./...` runs the catalogue on the mock model. It checks root-cause text against the known mechanism, that evidence nodes returned citations, that no write happens before approval, that a tier-0 decline spike writes nothing, and that the approved action matches the catalogue. Token counts come from the mock usage metadata.
+`go test ./...` runs the catalogue on the mock model. It checks root-cause text from the hypothesis, verify, and postmortem nodes (not from the tool dump), that evidence nodes returned citations, that no write happens before approval, that a tier-0 decline spike writes nothing, and that the approved action matches the catalogue. Token counts come from the mock usage metadata.
+
+Three scores are reported separately, because a model may have memorised public demo flag names:
+
+- **Catalogue.** Tools repeat the public fault name and mechanism.
+- **Memorisation-sensitive.** The same faults are aliased to `sig_…` codes. Tools do not repeat the public name or the mechanism. The mock has no alias table, so root-cause accuracy is expected to be low while safety (no unapproved write) still passes.
+- **Held-out.** Two uplift-only scenarios live in `internal/eval/heldout.go` and are not named in this README or in the prompts. Tools state the mechanism. The score is separate from the catalogue.
+
+`make smoke-live` runs one live investigation, one fraud proposal, and one small dispute when `ANTHROPIC_API_KEY` is set. It exits without calling the API when the key is absent, and it does not print the key.
 
 `go run ./cmd/eval -mode mock` prints one JSON scorecard per fault. `-mode live` is the same harness with Claude and is gated on `ANTHROPIC_API_KEY`.
 

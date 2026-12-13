@@ -25,31 +25,62 @@ type Finding struct {
 	Signal    string `json:"signal"`
 }
 
+// EvidenceMode controls how much of the ground truth the tools reveal.
+type EvidenceMode int
+
+const (
+	// EvidenceCatalogue includes the public fault name and mechanism.
+	EvidenceCatalogue EvidenceMode = iota
+	// EvidenceBlind hides the public name and the mechanism. An alias remains.
+	EvidenceBlind
+)
+
 // Stubs returns read-only function tools keyed by evidence node name.
 // fault is the injected scenario the tools will cite. Empty means a healthy system.
 func Stubs(fault string) (map[string][]tool.Tool, error) {
 	f, _ := domain.FaultByName(fault)
+	if f.Name == "" {
+		f.Name = fault
+	}
+	return stubs(f, EvidenceCatalogue, fault)
+}
+
+// StubsFor cites a fault that may not be in the public catalogue.
+func StubsFor(f domain.Fault) (map[string][]tool.Tool, error) {
+	return stubs(f, EvidenceCatalogue, f.Name)
+}
+
+// StubsBlind cites an alias and a generic observation. It does not repeat the
+// public fault name or its mechanism string.
+func StubsBlind(f domain.Fault, alias string) (map[string][]tool.Tool, error) {
+	return stubs(f, EvidenceBlind, alias)
+}
+
+func stubs(f domain.Fault, mode EvidenceMode, signal string) (map[string][]tool.Tool, error) {
 	specs := []struct {
 		node, name, desc string
 		build            func() Finding
 	}{
 		{"traces_evidence", "query_traces", "Read Jaeger-style traces. Read-only.", func() Finding {
-			return Finding{Ref: "trace:" + fault, Claim: symptom(f, "span error"), Component: orUnknown(f.Component), Signal: fault}
+			return Finding{Ref: "trace:" + signal, Claim: claim(f, mode, "span error"), Component: orUnknown(f.Component), Signal: signal}
 		}},
 		{"metrics_evidence", "query_metrics", "Query Prometheus SLIs. Read-only.", func() Finding {
-			return Finding{Ref: "prom:settlement_dlq_depth", Claim: symptom(f, "metric"), Component: orUnknown(f.Component), Signal: fault}
+			return Finding{Ref: "prom:series", Claim: claim(f, mode, "metric"), Component: orUnknown(f.Component), Signal: signal}
 		}},
 		{"logs_evidence", "search_logs", "Search application logs. Read-only.", func() Finding {
-			return Finding{Ref: "log:payments", Claim: symptom(f, "log line"), Component: orUnknown(f.Component), Signal: fault}
+			return Finding{Ref: "log:payments", Claim: claim(f, mode, "log line"), Component: orUnknown(f.Component), Signal: signal}
 		}},
 		{"kafka_evidence", "kafka_consumer_state", "Read consumer lag and DLQ depth. Read-only.", func() Finding {
-			return Finding{Ref: "kafka:payments.dlq", Claim: symptom(f, "kafka"), Component: "settlement", Signal: fault}
+			return Finding{Ref: "kafka:group", Claim: claim(f, mode, "kafka"), Component: "settlement", Signal: signal}
 		}},
 		{"flags_evidence", "list_flags", "Read feature-flag state. Read-only.", func() Finding {
-			if fault == "" {
+			if signal == "" {
 				return Finding{Ref: "flags", Claim: "no fault flags enabled", Component: "flagd", Signal: ""}
 			}
-			return Finding{Ref: "flags:" + fault, Claim: fault + " is enabled", Component: "flagd", Signal: fault}
+			if mode == EvidenceBlind {
+				return Finding{Ref: "flags:" + signal, Claim: "alias " + signal + " is enabled", Component: "flagd", Signal: signal}
+			}
+			return Finding{Ref: "flags:" + signal, Claim: signal + " is enabled", Component: "flagd", Signal: signal}
 		}},
 	}
 	out := map[string][]tool.Tool{}
@@ -65,9 +96,13 @@ func Stubs(fault string) (map[string][]tool.Tool, error) {
 	return out, nil
 }
 
-func symptom(f domain.Fault, kind string) string {
-	if f.Name == "" {
+func claim(f domain.Fault, mode EvidenceMode, kind string) string {
+	if f.Name == "" && f.Mechanism == "" {
 		return kind + ": no error signal in the last 15m"
+	}
+	if mode == EvidenceBlind {
+		b, _ := json.Marshal(map[string]string{"alias": kind, "observation": "an internal signal fired", "kind": kind})
+		return string(b)
 	}
 	b, _ := json.Marshal(map[string]string{"fault": f.Name, "mechanism": f.Mechanism, "symptom": f.Symptom, "kind": kind})
 	return string(b)
