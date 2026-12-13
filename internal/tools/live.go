@@ -32,6 +32,9 @@ func Live(paymentsURL, jaegerURL, prometheusURL string) (map[string][]tool.Tool,
 		if err != nil {
 			return "", err
 		}
+		if resp.StatusCode == http.StatusNotFound && strings.Contains(raw, "/api/v3/traces") && strings.Contains(string(b), "No traces found") {
+			return string(b), nil
+		}
 		if resp.StatusCode >= 300 {
 			return "", fmt.Errorf("GET %s: %s", raw, resp.Status)
 		}

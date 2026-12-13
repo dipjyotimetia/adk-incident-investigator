@@ -53,6 +53,9 @@ func (b Backend) get(ctx context.Context, raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if resp.StatusCode == http.StatusNotFound && strings.Contains(raw, "/api/v3/traces") && strings.Contains(string(body), "No traces found") {
+		return string(body), nil
+	}
 	if resp.StatusCode >= 300 {
 		return "", fmt.Errorf("GET %s: %s", raw, resp.Status)
 	}

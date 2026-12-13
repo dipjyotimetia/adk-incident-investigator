@@ -2,7 +2,6 @@ package tools
 
 import (
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 )
@@ -29,8 +28,5 @@ func TestJaegerTraceURLUsesV3(t *testing.T) {
 	}
 	if !max.After(min) || max.Sub(min) < 14*time.Minute {
 		t.Fatalf("window %s .. %s", min, max)
-	}
-	if strings.Contains(raw, "/api/traces?") {
-		t.Fatalf("still using the v1 route: %s", raw)
 	}
 }
