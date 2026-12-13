@@ -1,0 +1,14 @@
+{
+  "flags": {
+    "duplicateEvents": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
+    "settlementSlowConsumer": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
+    "poisonMessage": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
+    "outboxRelayStall": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
+    "captureTimeout": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
+    "authDeclineSpike": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
+    "ledgerDbLockContention": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
+    "schemaVersionSkew": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
+    "outOfOrderEvents": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
+    "paymentV2": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"}
+  }
+}

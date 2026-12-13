@@ -1,0 +1,12 @@
+.env
+*.db
+*.db-journal
+bin/
+dist/
+.cache/
+node_modules/
+web/dist/
+coverage.out
+/tmp/
+*.log
+.DS_Store

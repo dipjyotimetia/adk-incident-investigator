@@ -1,0 +1,88 @@
+# Attach the investigator to an upstream OpenTelemetry Demo checkout.
+# Usage is in deploy/otel-demo/README.md. This file assumes it is passed as a
+# second compose file from the investigator repository root.
+
+services:
+  payments:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    command: ["payments", "-role", "all"]
+    environment:
+      ADDR: ":8090"
+      PAYMENTS_DSN: postgres://investigator:investigator@payments-db:5432/payments?sslmode=disable
+      APPROVAL_HMAC_SECRET: ${APPROVAL_HMAC_SECRET:-dev-only-change-me}
+      KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
+      DEMO_INJECT: ${DEMO_INJECT:-1}
+    depends_on: [payments-db]
+
+  payments-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: investigator
+      POSTGRES_PASSWORD: investigator
+      POSTGRES_DB: payments
+
+  investigator:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    command: ["investigator"]
+    environment:
+      ADDR: ":8080"
+      INVESTIGATOR_MODEL: ${INVESTIGATOR_MODEL:-mock}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      SESSION_DSN: postgres://investigator:investigator@payments-db:5432/payments?sslmode=disable
+      APPROVAL_HMAC_SECRET: ${APPROVAL_HMAC_SECRET:-dev-only-change-me}
+      REMEDIATION_URL: http://payments:8090
+      MCP_TRACES_URL: http://mcp-traces:8091/mcp
+      MCP_METRICS_URL: http://mcp-metrics:8092/mcp
+      MCP_LOGS_URL: http://mcp-logs:8093/mcp
+      MCP_KAFKA_URL: http://mcp-kafka:8094/mcp
+      MCP_FLAGS_URL: http://mcp-flags:8095/mcp
+    ports:
+      - "8080:8080"
+    depends_on: [payments, payments-db, mcp-traces, mcp-metrics, mcp-logs, mcp-kafka, mcp-flags]
+
+  mcp-traces:
+    build: { context: ../.., dockerfile: Dockerfile }
+    command: ["mcp", "traces"]
+    environment:
+      ADDR: ":8091"
+      JAEGER_URL: ${JAEGER_URL:-http://jaeger:16686}
+      PAYMENTS_URL: http://payments:8090
+    depends_on: [payments]
+
+  mcp-metrics:
+    build: { context: ../.., dockerfile: Dockerfile }
+    command: ["mcp", "metrics"]
+    environment:
+      ADDR: ":8092"
+      PROMETHEUS_URL: ${PROMETHEUS_URL:-http://prometheus:9090}
+      PAYMENTS_URL: http://payments:8090
+    depends_on: [payments]
+
+  mcp-logs:
+    build: { context: ../.., dockerfile: Dockerfile }
+    command: ["mcp", "logs"]
+    environment:
+      ADDR: ":8093"
+      OPENSEARCH_URL: ${OPENSEARCH_URL:-}
+      PAYMENTS_URL: http://payments:8090
+    depends_on: [payments]
+
+  mcp-kafka:
+    build: { context: ../.., dockerfile: Dockerfile }
+    command: ["mcp", "kafka"]
+    environment:
+      ADDR: ":8094"
+      PAYMENTS_URL: http://payments:8090
+    depends_on: [payments]
+
+  mcp-flags:
+    build: { context: ../.., dockerfile: Dockerfile }
+    command: ["mcp", "flags"]
+    environment:
+      ADDR: ":8095"
+      PAYMENTS_URL: http://payments:8090
+    depends_on: [payments]

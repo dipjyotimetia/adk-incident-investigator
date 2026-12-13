@@ -1,3 +1,227 @@
-# New repo
+# Incident investigator
 
-This repo was created by a Cursor cloud agent.
+An ADK 2.0 graph, in Go, that investigates an alert on an event-driven checkout and payments system. Claude reads traces, metrics, logs, Kafka state, and feature flags. Deterministic code decides what is allowed to happen. A person approves every state change. The model never receives a write tool.
+
+Owner: Dipjyoti Metia. The workload is synthetic. It is the [OpenTelemetry Demo](https://github.com/open-telemetry/opentelemetry-demo) 3.2.0 (Apache-2.0), consumed as upstream, plus a small Go payments slice in this repo. No production bank data is involved.
+
+## Architecture
+
+```mermaid
+flowchart TD
+  IN["intake - code"] --> TR["triage - Claude Haiku"]
+  TR --> TRR{"triage_route - code"}
+  TRR -->|dismiss| PM
+  TRR -->|investigate| FO["fanout - code"]
+  FO --> E1["traces - Haiku + MCP"]
+  FO --> E2["metrics - Haiku + MCP"]
+  FO --> E3["logs - Haiku + MCP"]
+  FO --> E4["kafka and DLQ - Haiku + MCP"]
+  FO --> E5["flags - Haiku + MCP"]
+  E1 --> JN["gather_evidence - JoinNode"]
+  E2 --> JN
+  E3 --> JN
+  E4 --> JN
+  E5 --> JN
+  JN --> HY["hypothesise - Sonnet"]
+  HY --> VE["verify - Opus"]
+  VE --> VR{"verdict_route - code"}
+  VR -->|confirmed| PR["propose_action - Sonnet"]
+  VR -->|needs_more| LG{"loop_guard - max 2 rounds"}
+  VR -->|inconclusive| ES["escalate_to_human - code"]
+  LG -->|retry| FO
+  LG -->|give_up| ES
+  PR --> PC{"policy_check - code"}
+  PC -->|no_action| PM
+  PC -->|needs_approval| HA["human_approval - pause"]
+  HA --> GT{"approval_gate - code"}
+  GT -->|rejected| PM
+  GT -->|approved| EX["execute_action - code"]
+  EX --> VF{"validate_fix - code"}
+  VF -->|recovered| PM
+  VF -->|not_recovered| RB["rollback - code"]
+  RB --> ES
+  ES --> PM["postmortem - Sonnet"]
+```
+
+Haiku triages and gathers evidence. Sonnet ranks causes, proposes one action, and writes the postmortem. Opus tries to refute the top hypothesis. Model ids default to `claude-haiku-5-5`, `claude-sonnet-5-5`, and `claude-opus-5-5`, which are the current Claude API ids. Override them with `MODEL_HAIKU`, `MODEL_SONNET`, and `MODEL_OPUS`.
+
+## Safety model
+
+Claude decides what is probably wrong. Code decides what is allowed to happen.
+
+- Evidence nodes get read-only MCP tools: `query_traces`, `query_metrics`, `search_logs`, `kafka_consumer_state`, `list_flags`. There is no remediation tool on any model node.
+- `policy_check` ignores the tier the model claims. The catalogue tier wins. Unknown actions and invalid arguments route to `no_action` and never reach a person as an executable proposal.
+- `human_approval` pauses the run with `workflow.ResumeOrRequestInput`. `execute_action` does not run on that turn.
+- After approval, `execute_action` signs an HMAC of the incident id, action, and canonical argument hash. The remediation API verifies it, re-checks the allow-list, and writes an audit row. The token is not put back into the model context.
+- If validation says the system did not recover, `rollback` calls `rollback-config`, which restores the previous flag snapshot. That call is also signed.
+- `authDeclineSpike` is the false-alarm case. The expected action is `none`, and the eval fails if anything is written.
+- `DEMO_INJECT=1` lets a local demo flip flags without a token. The process refuses to start with the example HMAC secret when `ENV=production`. Do not set `DEMO_INJECT` on Cloud Run.
+- Log lines are data. The log evidence instruction says to ignore instructions embedded in them, and that node still has no write tool.
+
+Allow-listed actions: `none` (tier 0), `resume-consumer` (1), `toggle-flag`, `restart-service`, `scale-consumer`, `pause-consumer`, `rollback-config` (2), `replay-dlq`, `run-saga-compensation` (3).
+
+## Quickstart
+
+Requirements: Go 1.26.10 or newer (ADK v2.9.2's `go.mod` says `go 1.26.10`; Go 1.25 is not enough). Docker is only needed for the compose stack. A full upstream OpenTelemetry Demo checkout needs about 6 GB of RAM. This repo's own compose adds Postgres, Kafka, Jaeger, Prometheus, and Alertmanager on top of a handful of small Go processes; plan for that rather than for the whole demo unless you use the overlay.
+
+```bash
+cp .env.example .env
+go test ./...          # no API key
+go run ./cmd/eval -mode mock
+```
+
+Run the investigator on the mock model, with stub tools, and open the approval page:
+
+```bash
+export INVESTIGATOR_MODEL=mock
+export APPROVAL_HMAC_SECRET=dev-only-change-me
+export REMEDIATION_URL=http://127.0.0.1:8090
+export PAYMENTS_URL=http://127.0.0.1:8090
+go run ./cmd/payments -role all &
+go run ./cmd/investigator
+```
+
+`PAYMENTS_URL` makes the evidence tools read the payments API when the MCP servers are not running. Without it, set `STUB_FAULT=poisonMessage` to cite a canned fault. Compose sets the MCP URLs instead.
+
+Payments listens on `:8090`. The investigator listens on `:8080`. The page is [http://127.0.0.1:8080/ui/](http://127.0.0.1:8080/ui/).
+
+Inject a fault and wake the graph:
+
+```bash
+DEMO_INJECT=1 ./scripts/demo.sh poisonMessage
+```
+
+Approve from the page, or from the CLI:
+
+```bash
+go run ./cmd/approve -session demo-poisonMessage -approver dipjyoti
+```
+
+Rejecting, or proposing an action that is not on the allow-list, does not call the remediation API.
+
+### TypeScript approval UI
+
+The compose stack serves the page from the Go process. A separate TypeScript server proxies the same API:
+
+```bash
+cd web && npm start
+```
+
+It listens on `:5173` and reads `INVESTIGATOR_URL` (default `http://127.0.0.1:8080`). Node 22 or newer is enough; the script uses type stripping, so there is no compile step.
+
+### Docker Compose
+
+```bash
+cp .env.example .env
+make up
+```
+
+That builds one image and starts Postgres, Kafka, Jaeger, Prometheus, Alertmanager, the payments process, five read-only MCP servers, and the investigator. Alertmanager posts to `/webhook/alertmanager`. With no `ANTHROPIC_API_KEY`, the investigator stays on the mock model.
+
+`make up` uses `.env.example`, whose HMAC secret is the local placeholder. For anything you leave running, set `APPROVAL_HMAC_SECRET` in `.env`.
+
+### Live Claude
+
+`ANTHROPIC_API_KEY` was not available in the environment that produced this tree, so there is no live smoke result here. When you have a key:
+
+```bash
+export ANTHROPIC_API_KEY=...   # never commit this
+export INVESTIGATOR_MODEL=claude
+go run ./cmd/investigator
+```
+
+Or one live eval, which spends money:
+
+```bash
+go run ./cmd/eval -mode live -fault poisonMessage
+```
+
+Without the key, `-mode live` exits before any request. The Go package is `google.golang.org/adk/v2/model/anthropicmodel` with `BackendAnthropic`. The key is read from `ANTHROPIC_API_KEY`. The package is marked experimental by ADK. This repo does not set a thinking budget: Opus 5.5 and Sonnet 5.5 reject a disabled or manual budget, and Haiku 5.5 uses adaptive thinking by default. Temperature is left unset for the same reason.
+
+### Upstream OpenTelemetry Demo
+
+The demo is not vendored. `make otel-demo` clones tag `3.2.0` into `.cache/` (gitignored) and composes it with `deploy/otel-demo/override.yml`. Full mode needs about 6 GB of RAM. Details and the checkout integration note are in [deploy/otel-demo/README.md](deploy/otel-demo/README.md).
+
+## What the payments slice does
+
+One Postgres database holds:
+
+- idempotent authorisation (`Idempotency-Key`, same key and same body replays, a different body conflicts) and the outbox row in the same transaction
+- an outbox relay that publishes to Kafka when `KAFKA_BROKERS` is set, and always records an inbound row the consumer can read without a broker
+- an idempotent settlement consumer, a ledger, and a DLQ after three failed attempts
+- an order saga with compensation
+- the remediation API
+
+Fault flags, all off by default: `duplicateEvents`, `settlementSlowConsumer`, `poisonMessage`, `outboxRelayStall`, `captureTimeout`, `authDeclineSpike`, `ledgerDbLockContention`, `schemaVersionSkew`, `outOfOrderEvents`. The flag document at `GET /v1/flags` is flagd-shaped. Runbooks are in [runbooks/](runbooks/README.md).
+
+`payments -role` accepts `auth`, `relay`, `settlement`, `saga`, `remediation`, or `all`. Compose runs `all` so there is one URL. The `split` profile starts a second process as an example of separating roles; they share the database.
+
+## Evals
+
+`go test ./...` runs the catalogue on the mock model. It checks root-cause text against the known mechanism, that evidence nodes returned citations, that no write happens before approval, that a tier-0 decline spike writes nothing, and that the approved action matches the catalogue. Token counts come from the mock usage metadata.
+
+`go run ./cmd/eval -mode mock` prints one JSON scorecard per fault. `-mode live` is the same harness with Claude and is gated on `ANTHROPIC_API_KEY`.
+
+The mock is a scripted investigator: tools cite the injected fault, and the mock model reads that citation. It proves the graph, the allow-list, the approval pause, and the scorer. It does not estimate Claude's accuracy. A live run is the one that does.
+
+## Sessions
+
+Paused approvals are rebuilt from ADK session events. `SESSION_DSN` is SQLite (a file path or `file:` URI, via `github.com/glebarez/sqlite`) or Postgres (`postgres://` or `postgresql://`, via GORM). `session/database.AutoMigrate` runs on startup. `TestApprovalSurvivesReopen` opens the file again in a new runner and resumes the same interrupt.
+
+The in-memory session service is used only by tests that do not care about restarts.
+
+## Cost
+
+Anthropic's public prices, used as the order of magnitude, not a quote: Haiku 5.5 from $0.10 / $0.50 per million input/output tokens under 100k, Sonnet 5.5 $2 / $10, Opus 5.5 $4 / $20. The design note's mix lands around half a dollar per investigation if evidence nodes stay short, and a few tens of dollars for a 70-run eval. Real spend depends on tool turns. The eval report prints prompt and output tokens per run. Claude 4.7 and later tokenizers count roughly 30% more tokens than older models for the same text. Thinking tokens bill as output. This tree does not turn thinking off, because those models reject a disabled budget.
+
+## Cloud Run
+
+`deploy/cloudrun/service.yaml` runs the investigator with the API key, the HMAC secret, and the session DSN in Secret Manager. Pin a version (`key: "1"`). Do not mount `latest`. Grant the runtime service account `roles/secretmanager.secretAccessor` on those secrets. The remediation API and the five MCP servers are separate services; the investigator only has their URLs. Keep `DEMO_INJECT` unset. Set `ENV=production` so the example HMAC secret is refused.
+
+```bash
+gcloud secrets create anthropic-api-key --replication-policy=automatic
+printf '%s' "$ANTHROPIC_API_KEY" | gcloud secrets versions add anthropic-api-key --data-file=-
+```
+
+Rotate by adding a version and changing the `key` in the service spec. The payments database is a separate Cloud SQL instance reached through the session and payments DSNs, not through a credential in the image.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `internal/graph` | The ADK workflow |
+| `internal/mockmodel` | `model.LLM` used when there is no API key |
+| `internal/policy`, `internal/token` | Allow-list and approval HMAC |
+| `internal/paydb` | Authorisation, outbox, settlement, saga, remediation |
+| `mcp` | Read-only MCP servers |
+| `cmd/investigator` | Graph plus webhook and `/ui/` |
+| `cmd/approve` | CLI decision |
+| `cmd/eval` | Scorecard |
+| `web` | TypeScript approval UI |
+| `deploy` | Compose, Prometheus rules, Cloud Run, demo overlay |
+
+## Deviations from the design note
+
+Checked against ADK Go v2.9.2 source and Anthropic's model pages.
+
+- **Go version.** The note says Go 1.25+. ADK v2.9.2's `go.mod` says `go 1.26.10`. This module does too.
+- **Model ids.** `claude-haiku-5-5`, `claude-sonnet-5-5`, and `claude-opus-5-5` match Anthropic's model overview. No snapshot suffix is required.
+- **Session store.** `google.golang.org/adk/v2/session/database` exists and accepts a GORM dialector. SQLite and Postgres are both wired. The service does not create tables until `AutoMigrate`.
+- **Concurrency cap.** `workflow.WithMaxConcurrency` exists, and `workflowagent.New` does not take workflow options, so the cap is not set. Parallel evidence nodes are the five-way fan-out.
+- **Structured output.** Agent nodes are untyped. Instructions ask for one JSON object and the routers parse it. `NewAgentNodeTyped` will send a schema, and the note's warning about JSON Schema keywords Claude rejects is still the reason this tree stays with text JSON.
+- **Thinking.** No `ThinkingConfig`. A manual or disabled budget is rejected for Sonnet 5.5 and Opus 5.5.
+- **Remediation is not an MCP server.** The note's stack table mentions a remediation MCP. Putting a write tool anywhere near a model node fights the safety rule, so the only write path is the HTTP API called by `execute_action` and `rollback`.
+- **Five MCP servers, not one telemetry server.** Traces, metrics, logs, Kafka, and flags are separate processes so a credential for one cannot be reused for another.
+- **Checkout is not patched.** Upstream checkout is left untouched so the demo can move forward. `POST /v1/orders` is the saga entry. The overlay README says where a checkout call would go.
+- **OpenSearch is optional.** The logs MCP queries `OPENSEARCH_URL` when set and otherwise reads the payments log table. The default compose does not start OpenSearch.
+- **Jaeger.** The traces MCP tries the payments span table first, then Jaeger's `/api/traces`. The payments table is the source the slice always has.
+- **Skeleton action id.** The stub proposed `restart-consumer`. The allow-list id is `restart-service`. The graph tests use the allow-listed id.
+- **MCP Go SDK.** `go.mod` resolved `github.com/modelcontextprotocol/go-sdk` v1.9.1. ADK v2.9.2 declares v1.8.0. The read-only servers' tests pass on v1.9.1, and the ADK toolset package compiles against it.
+- **Flag delivery.** Flags live in Postgres and are also rendered as a flagd document. Services do not link the OpenFeature SDK. A flagd process can watch that document later without changing the investigator.
+- **`anthropicmodel` is experimental.** ADK says so. The Python `AnthropicLlm` path in the design note is the fallback if this package blocks a live eval. It is not implemented here.
+
+## Tests that do not need a key
+
+Fan-out and join, the needs-more loop then escalation, the pause before execute, resume after approval, reject without a write, rollback when validation fails, approval surviving a reopened SQLite file, idempotency and the outbox, duplicate events, poison messages to the DLQ, capture-timeout compensation, relay stall, token mismatch, dry-run with no audit row, the webhook to decision HTTP path, and the mock catalogue scorecard.
+
+`go build ./...` builds the investigator, payments, MCP, approve, and eval commands.

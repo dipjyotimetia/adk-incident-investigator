@@ -1,0 +1,293 @@
+// Package mockmodel is a deterministic model.LLM for tests and the default
+// demo mode. It never calls Anthropic. Live runs use anthropicmodel instead.
+package mockmodel
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"iter"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/dipjyoti-metia/incident-investigator/internal/domain"
+	"google.golang.org/adk/v2/model"
+	"google.golang.org/genai"
+)
+
+// Model implements model.LLM.
+type Model struct {
+	name string
+
+	mu        sync.Mutex
+	verify    []string
+	verifyIdx int
+	propose   string // raw JSON override
+	reqs      []*model.LLMRequest
+	callSeq   atomic.Int64
+	promptTok atomic.Int64
+	outputTok atomic.Int64
+}
+
+// New returns a mock that confirms a hypothesis drawn from the evidence text.
+func New() *Model {
+	return &Model{name: "mock-claude"}
+}
+
+// SetVerify scripts successive verify-node statuses (confirmed, needs_more, inconclusive).
+func (m *Model) SetVerify(statuses ...string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.verify = append([]string(nil), statuses...)
+	m.verifyIdx = 0
+}
+
+// SetPropose overrides the propose_action JSON.
+func (m *Model) SetPropose(raw string) { m.propose = raw }
+
+func (m *Model) Name() string { return m.name }
+
+func (m *Model) Capabilities() model.Capabilities {
+	return model.Capabilities{AcceptsOutputSchemaAndTools: true}
+}
+
+func (m *Model) Tokens() (prompt, output int64) {
+	return m.promptTok.Load(), m.outputTok.Load()
+}
+
+func (m *Model) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+	m.mu.Lock()
+	m.reqs = append(m.reqs, req)
+	m.mu.Unlock()
+	resp := m.respond(req)
+	return func(yield func(*model.LLMResponse, error) bool) {
+		yield(resp, nil)
+	}
+}
+
+func (m *Model) respond(req *model.LLMRequest) *model.LLMResponse {
+	node := nodeOf(req)
+	user := userText(req)
+	m.promptTok.Add(100)
+	if !hasFunctionResponse(req) {
+		if name := firstTool(req); name != "" && isEvidence(node) {
+			m.outputTok.Add(20)
+			id := m.callSeq.Add(1)
+			return &model.LLMResponse{
+				Content: &genai.Content{Role: "model", Parts: []*genai.Part{{
+					FunctionCall: &genai.FunctionCall{
+						ID:   fmt.Sprintf("mock-call-%d", id),
+						Name: name,
+						Args: map[string]any{"query": "error", "lookback": "15m"},
+					},
+				}}},
+				TurnComplete: true,
+				FinishReason: genai.FinishReasonStop,
+				UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+					PromptTokenCount:     100,
+					CandidatesTokenCount: 20,
+					TotalTokenCount:      120,
+				},
+			}
+		}
+	}
+	text := m.finalJSON(node, user, req)
+	m.outputTok.Add(40)
+	return &model.LLMResponse{
+		Content:      &genai.Content{Role: "model", Parts: []*genai.Part{{Text: text}}},
+		TurnComplete: true,
+		FinishReason: genai.FinishReasonStop,
+		UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+			PromptTokenCount:     100,
+			CandidatesTokenCount: 40,
+			TotalTokenCount:      140,
+		},
+	}
+}
+
+func (m *Model) finalJSON(node, user string, req *model.LLMRequest) string {
+	switch node {
+	case "triage":
+		return `{"investigate":"true","severity":"page","domain":"payments","summary":"payments alert needs investigation"}`
+	case "traces_evidence", "metrics_evidence", "logs_evidence", "kafka_evidence", "flags_evidence":
+		return evidenceJSON(node, functionPayload(req))
+	case "hypothesise":
+		f := matchFault(user)
+		return mustJSON(map[string]any{
+			"hypotheses": []any{map[string]any{
+				"cause": f.Summary, "mechanism": f.Mechanism, "failing_component": f.Component,
+				"fault": f.Name, "confidence": 0.86,
+			}},
+		})
+	case "verify":
+		status := m.nextVerify()
+		f := matchFault(user)
+		if f.Name == "" && status == "confirmed" {
+			status = "inconclusive"
+		}
+		return mustJSON(map[string]any{"status": status, "fault": f.Name, "mechanism": f.Mechanism, "hypothesis": f.Summary, "reason": "checked the cited evidence"})
+	case "propose_action":
+		if m.propose != "" {
+			return m.propose
+		}
+		f := matchFault(user)
+		args := f.Args
+		if args == nil {
+			args = map[string]any{}
+		}
+		return mustJSON(map[string]any{"action": f.Action, "args": args, "tier": "2", "rationale": f.Summary, "fault": f.Name})
+	case "postmortem":
+		f := matchFault(user)
+		return mustJSON(map[string]any{
+			"title": f.Name, "summary": f.Summary, "root_cause": f.Mechanism,
+			"failing_component": f.Component, "evidence_refs": []string{"tool"}, "actions": []string{f.Action},
+		})
+	default:
+		return `{"ok":true}`
+	}
+}
+
+func (m *Model) nextVerify() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.verify) == 0 {
+		return "confirmed"
+	}
+	if m.verifyIdx >= len(m.verify) {
+		return m.verify[len(m.verify)-1]
+	}
+	s := m.verify[m.verifyIdx]
+	m.verifyIdx++
+	return s
+}
+
+func evidenceJSON(node, payload string) string {
+	source := strings.TrimSuffix(node, "_evidence")
+	return mustJSON(map[string]any{
+		"source": source,
+		"findings": []any{map[string]any{
+			"claim": payload, "ref": source + ":cited", "component": "payments",
+		}},
+		"gaps": []any{},
+	})
+}
+
+func matchFault(text string) domain.Fault {
+	for _, f := range domain.Faults {
+		if strings.Contains(text, f.Name) || strings.Contains(text, f.Mechanism) {
+			return f
+		}
+	}
+	return domain.Fault{Name: "", Mechanism: "unknown", Action: "none", Summary: "evidence did not name a known fault", Component: "unknown"}
+}
+
+func nodeOf(req *model.LLMRequest) string {
+	text := systemText(req) + "\n" + userText(req)
+	for _, n := range []string{
+		"traces_evidence", "metrics_evidence", "logs_evidence", "kafka_evidence", "flags_evidence",
+		"propose_action", "hypothesise", "postmortem", "triage", "verify",
+	} {
+		if strings.Contains(text, "NODE:"+n) {
+			return n
+		}
+	}
+	return ""
+}
+
+func isEvidence(node string) bool {
+	return strings.HasSuffix(node, "_evidence")
+}
+
+func systemText(req *model.LLMRequest) string {
+	if req == nil || req.Config == nil || req.Config.SystemInstruction == nil {
+		return ""
+	}
+	return partsText(req.Config.SystemInstruction.Parts)
+}
+
+func userText(req *model.LLMRequest) string {
+	if req == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, c := range req.Contents {
+		if c == nil {
+			continue
+		}
+		b.WriteString(partsText(c.Parts))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func partsText(parts []*genai.Part) string {
+	var b strings.Builder
+	for _, p := range parts {
+		if p == nil {
+			continue
+		}
+		b.WriteString(p.Text)
+	}
+	return b.String()
+}
+
+func hasFunctionResponse(req *model.LLMRequest) bool {
+	if req == nil {
+		return false
+	}
+	for _, c := range req.Contents {
+		if c == nil {
+			continue
+		}
+		for _, p := range c.Parts {
+			if p != nil && p.FunctionResponse != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func functionPayload(req *model.LLMRequest) string {
+	if req == nil {
+		return ""
+	}
+	for _, c := range req.Contents {
+		if c == nil {
+			continue
+		}
+		for _, p := range c.Parts {
+			if p != nil && p.FunctionResponse != nil {
+				b, _ := json.Marshal(p.FunctionResponse.Response)
+				return string(b)
+			}
+		}
+	}
+	return ""
+}
+
+func firstTool(req *model.LLMRequest) string {
+	if req == nil || req.Config == nil {
+		return ""
+	}
+	for _, t := range req.Config.Tools {
+		if t == nil {
+			continue
+		}
+		for _, fd := range t.FunctionDeclarations {
+			if fd != nil && fd.Name != "" {
+				return fd.Name
+			}
+		}
+	}
+	return ""
+}
+
+func mustJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return `{"error":"marshal"}`
+	}
+	return string(b)
+}

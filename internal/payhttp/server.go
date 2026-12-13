@@ -1,0 +1,218 @@
+// Package payhttp is the HTTP API for the payments vertical slice.
+package payhttp
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/dipjyoti-metia/incident-investigator/internal/paydb"
+	"github.com/dipjyoti-metia/incident-investigator/internal/remediate"
+)
+
+// Server exposes authorisation, the saga, observability reads, and remediation.
+type Server struct {
+	Store      *paydb.Store
+	DemoInject bool
+}
+
+// Handler returns the route map.
+func (s Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		_, _ = w.Write([]byte(s.Store.MetricsText(r.Context())))
+	})
+	mux.HandleFunc("POST /v1/authorize", s.authorize)
+	mux.HandleFunc("POST /v1/capture", s.capture)
+	mux.HandleFunc("POST /v1/orders", s.order)
+	mux.HandleFunc("POST /v1/relay", s.relay)
+	mux.HandleFunc("POST /v1/settle", s.settle)
+	mux.HandleFunc("GET /v1/flags", s.flags)
+	mux.HandleFunc("POST /v1/flags/{name}", s.injectFlag)
+	mux.HandleFunc("GET /v1/spans", s.spans)
+	mux.HandleFunc("GET /v1/logs", s.logs)
+	mux.HandleFunc("GET /v1/kafka", s.kafka)
+	mux.HandleFunc("GET /v1/sagas/{id}", s.saga)
+	mux.HandleFunc("POST /v1/remediation/actions", s.remediate)
+	return mux
+}
+
+func (s Server) authorize(w http.ResponseWriter, r *http.Request) {
+	var req paydb.AuthRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	res, err := s.Store.Authorize(r.Context(), req)
+	if errors.Is(err, paydb.ErrIdempotencyConflict) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s Server) capture(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IdempotencyKey string `json:"idempotency_key"`
+		AuthID         string `json:"auth_id"`
+		OrderID        string `json:"order_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	res, err := s.Store.Capture(r.Context(), req.IdempotencyKey, req.AuthID, req.OrderID)
+	if errors.Is(err, paydb.ErrCaptureTimeout) {
+		writeJSON(w, http.StatusGatewayTimeout, map[string]string{"error": err.Error()})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s Server) order(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		OrderID     string `json:"order_id"`
+		AmountCents int64  `json:"amount_cents"`
+		CardBrand   string `json:"card_brand"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	state, err := s.Store.StartSaga(r.Context(), req.OrderID, req.AmountCents, req.CardBrand)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"order_id": req.OrderID, "state": state})
+}
+
+func (s Server) relay(w http.ResponseWriter, r *http.Request) {
+	res, err := s.Store.RelayOnce(r.Context(), nil)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s Server) settle(w http.ResponseWriter, r *http.Request) {
+	n, err := s.Store.ConsumeInbound(r.Context(), 100)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"consumed": n})
+}
+
+func (s Server) flags(w http.ResponseWriter, r *http.Request) {
+	body, err := s.Store.FlagDocument(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(body)
+}
+
+func (s Server) injectFlag(w http.ResponseWriter, r *http.Request) {
+	if !s.DemoInject {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "DEMO_INJECT is off; change flags through the remediation API"})
+		return
+	}
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := s.Store.SetFlag(r.Context(), r.PathValue("name"), body.Enabled); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": r.PathValue("name"), "enabled": body.Enabled})
+}
+
+func (s Server) spans(w http.ResponseWriter, r *http.Request) {
+	n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if n <= 0 {
+		n = 20
+	}
+	rows, err := s.Store.Spans(r.Context(), n)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if rows == nil {
+		rows = []paydb.Span{}
+	}
+	writeJSON(w, http.StatusOK, rows)
+}
+
+func (s Server) logs(w http.ResponseWriter, r *http.Request) {
+	n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if n <= 0 {
+		n = 20
+	}
+	rows, err := s.Store.Logs(r.Context(), n)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if rows == nil {
+		rows = []paydb.Log{}
+	}
+	writeJSON(w, http.StatusOK, rows)
+}
+
+func (s Server) kafka(w http.ResponseWriter, r *http.Request) {
+	view, err := s.Store.KafkaView(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s Server) saga(w http.ResponseWriter, r *http.Request) {
+	state, err := s.Store.SagaState(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"order_id": r.PathValue("id"), "state": state})
+}
+
+func (s Server) remediate(w http.ResponseWriter, r *http.Request) {
+	var req remediate.Request
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	res, err := s.Store.Apply(r.Context(), req)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}

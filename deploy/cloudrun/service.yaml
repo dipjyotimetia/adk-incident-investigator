@@ -1,0 +1,75 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: incident-investigator
+  labels:
+    app: incident-investigator
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "3"
+        run.googleapis.com/startup-cpu-boost: "true"
+    spec:
+      containerConcurrency: 10
+      timeoutSeconds: 300
+      containers:
+        - image: REGION-docker.pkg.dev/PROJECT/investigator/investigator:TAG
+          ports:
+            - containerPort: 8080
+          env:
+            - name: ADDR
+              value: ":8080"
+            - name: ENV
+              value: production
+            - name: INVESTIGATOR_MODEL
+              value: claude
+            - name: MODEL_HAIKU
+              value: claude-haiku-5-5
+            - name: MODEL_SONNET
+              value: claude-sonnet-5-5
+            - name: MODEL_OPUS
+              value: claude-opus-5-5
+            - name: SESSION_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: investigator-session-dsn
+                  key: "1"
+            - name: APPROVAL_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: investigator-approval-hmac
+                  key: "1"
+            # Pin the secret version. Do not use "latest".
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: anthropic-api-key
+                  key: "1"
+            - name: REMEDIATION_URL
+              value: https://payments.example.run.app
+            - name: MCP_TRACES_URL
+              value: https://mcp-traces.example.run.app/mcp
+            - name: MCP_METRICS_URL
+              value: https://mcp-metrics.example.run.app/mcp
+            - name: MCP_LOGS_URL
+              value: https://mcp-logs.example.run.app/mcp
+            - name: MCP_KAFKA_URL
+              value: https://mcp-kafka.example.run.app/mcp
+            - name: MCP_FLAGS_URL
+              value: https://mcp-flags.example.run.app/mcp
+          resources:
+            limits:
+              cpu: "1"
+              memory: 512Mi
+---
+# Create the key once, then grant the runtime service account secretAccessor.
+#
+#   gcloud secrets create anthropic-api-key --replication-policy=automatic
+#   printf '%s' "$ANTHROPIC_API_KEY" | gcloud secrets versions add anthropic-api-key --data-file=-
+#   gcloud secrets add-iam-policy-binding anthropic-api-key \
+#     --member=serviceAccount:RUNTIME_SA --role=roles/secretmanager.secretAccessor
+#
+# Rotate by adding a version and changing key: "1" to that version.
+# Do not set DEMO_INJECT on Cloud Run. The remediation API is the only write path.

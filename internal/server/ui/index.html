@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Incident investigator</title>
+  <style>
+    :root { color-scheme: light; --ink: #1c1917; --muted: #57534e; --line: #e7e5e4; --bg: #fafaf9; --card: #fff; --accent: #9a3412; }
+    body { margin: 0; font: 15px/1.5 "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+    header { padding: 20px 24px; border-bottom: 1px solid var(--line); background: var(--card); }
+    h1 { margin: 0; font-size: 20px; }
+    main { display: grid; grid-template-columns: 280px 1fr; gap: 16px; padding: 16px; }
+    ul { list-style: none; padding: 0; margin: 0; }
+    button, .item { font: inherit; text-align: left; width: 100%; border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; }
+    .status { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+    pre { white-space: pre-wrap; background: #1c1917; color: #f5f5f4; padding: 12px; border-radius: 8px; overflow: auto; }
+    .row { display: flex; gap: 8px; margin: 12px 0; }
+    .approve { background: #166534; color: white; border: 0; width: auto; }
+    .reject { background: var(--accent); color: white; border: 0; width: auto; }
+    @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Payments incident investigator</h1>
+    <p class="status">Claude proposes. A person approves. Code is the only thing that can change state.</p>
+  </header>
+  <main>
+    <section>
+      <h2>Investigations</h2>
+      <ul id="list"></ul>
+    </section>
+    <section id="detail"><p>Select an investigation.</p></section>
+  </main>
+  <script>
+    const list = document.getElementById("list");
+    const detail = document.getElementById("detail");
+    async function load() {
+      const res = await fetch("/api/investigations");
+      const body = await res.json();
+      list.innerHTML = "";
+      for (const item of body.investigations || []) {
+        const li = document.createElement("li");
+        const btn = document.createElement("button");
+        btn.className = "item";
+        btn.innerHTML = `<strong>${item.session_id}</strong><div class="status">${item.status}</div>`;
+        btn.onclick = () => show(item.session_id);
+        li.appendChild(btn);
+        list.appendChild(li);
+      }
+    }
+    async function show(id) {
+      const res = await fetch("/api/investigations/" + encodeURIComponent(id));
+      const item = await res.json();
+      detail.innerHTML = `<h2>${item.session_id}</h2><p class="status">${item.status}</p><p>${item.message || ""}</p><pre>${escape(JSON.stringify(item.proposal || item.outputs, null, 2))}</pre>`;
+      if (item.status === "awaiting_approval") {
+        const row = document.createElement("div");
+        row.className = "row";
+        for (const [label, approved, cls] of [["Approve", true, "approve"], ["Reject", false, "reject"]]) {
+          const b = document.createElement("button");
+          b.className = cls;
+          b.textContent = label;
+          b.onclick = async () => {
+            const approver = prompt("Approver name", "dipjyoti") || "dipjyoti";
+            await fetch("/api/investigations/" + encodeURIComponent(id) + "/decision", {
+              method: "POST", headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({approved, approver})
+            });
+            show(id); load();
+          };
+          row.appendChild(b);
+        }
+        detail.appendChild(row);
+      }
+    }
+    function escape(s) { return s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+    load();
+    setInterval(load, 4000);
+  </script>
+</body>
+</html>

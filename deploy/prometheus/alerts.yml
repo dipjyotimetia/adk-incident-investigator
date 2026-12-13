@@ -1,0 +1,57 @@
+groups:
+  - name: payments-slo
+    rules:
+      - alert: SettlementDLQDepth
+        expr: settlement_dlq_depth > 0
+        for: 1m
+        labels:
+          severity: page
+          service: settlement
+        annotations:
+          summary: Payments DLQ depth is above zero
+          runbook: runbooks/poison-message.md
+      - alert: OutboxUnpublished
+        expr: outbox_unpublished > 0
+        for: 2m
+        labels:
+          severity: page
+          service: outbox-relay
+        annotations:
+          summary: Outbox rows are not being published
+          runbook: runbooks/outbox-relay-stall.md
+      - alert: SettlementConsumerLag
+        expr: settlement_inbound_lag > 10
+        for: 2m
+        labels:
+          severity: page
+          service: settlement
+        annotations:
+          summary: Settlement is behind the relay
+          runbook: runbooks/consumer-lag.md
+      - alert: SagaStuck
+        expr: saga_stuck_count > 0
+        for: 2m
+        labels:
+          severity: page
+          service: order-saga
+        annotations:
+          summary: Order sagas are stuck after authorisation
+          runbook: runbooks/capture-timeout.md
+      - alert: PaymentCaptureTimeouts
+        expr: increase(payment_capture_timeouts_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: page
+          service: payment-auth
+        annotations:
+          summary: Payment capture is timing out
+          runbook: runbooks/capture-timeout.md
+      - alert: AuthDeclineSpike
+        expr: increase(payment_auth_declines_total[5m]) > 5
+        for: 2m
+        labels:
+          severity: ticket
+          service: payment-auth
+        annotations:
+          summary: Authorisation declines rose
+          runbook: runbooks/decline-spike.md
