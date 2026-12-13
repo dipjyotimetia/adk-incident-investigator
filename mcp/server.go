@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dipjyoti-metia/incident-investigator/internal/tools"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -90,12 +91,9 @@ func (b Backend) traces(ctx context.Context, in Query) Finding {
 		}
 	}
 	if b.JaegerURL != "" {
-		q := url.Values{}
-		q.Set("service", first(in.Query, "settlement"))
-		q.Set("limit", "20")
-		body, err := b.get(ctx, strings.TrimRight(b.JaegerURL, "/")+"/api/traces?"+q.Encode())
+		body, err := b.get(ctx, tools.JaegerTraceURL(b.JaegerURL, in.Query, in.Lookback))
 		if err == nil {
-			return Finding{Source: "jaeger", Ref: "GET /api/traces", Body: body, Note: in.Query}
+			return Finding{Source: "jaeger", Ref: "GET /api/v3/traces", Body: body, Note: in.Query}
 		}
 		return unavailable("jaeger", err.Error())
 	}

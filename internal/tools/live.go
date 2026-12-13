@@ -44,7 +44,7 @@ func Live(paymentsURL, jaegerURL, prometheusURL string) (map[string][]tool.Tool,
 	}{
 		{"traces_evidence", "query_traces", "Read traces. Read-only.", func(ctx context.Context, q Query) (Finding, error) {
 			if jaegerURL != "" {
-				body, err := get(ctx, strings.TrimRight(jaegerURL, "/")+"/api/traces?service="+url.QueryEscape(first(q.Query, "settlement"))+"&limit=20")
+				body, err := get(ctx, JaegerTraceURL(jaegerURL, q.Query, q.Lookback))
 				if err == nil {
 					return Finding{Ref: "jaeger", Claim: body, Component: "jaeger", Signal: q.Query}, nil
 				}
@@ -116,6 +116,22 @@ func Live(paymentsURL, jaegerURL, prometheusURL string) (map[string][]tool.Tool,
 		out[spec.node] = []tool.Tool{t}
 	}
 	return out, nil
+}
+
+// JaegerTraceURL is the Jaeger 2 search request. The v1 /api/traces route is
+// not served. The query window defaults to 15 minutes.
+func JaegerTraceURL(base, service, lookback string) string {
+	window := 15 * time.Minute
+	if d, err := time.ParseDuration(strings.TrimSpace(lookback)); err == nil && d > 0 {
+		window = d
+	}
+	now := time.Now().UTC()
+	q := url.Values{}
+	q.Set("query.service_name", first(service, "settlement"))
+	q.Set("query.start_time_min", now.Add(-window).Format(time.RFC3339))
+	q.Set("query.start_time_max", now.Format(time.RFC3339))
+	q.Set("query.search_depth", "20")
+	return strings.TrimRight(base, "/") + "/api/v3/traces?" + q.Encode()
 }
 
 func first(a, b string) string {
