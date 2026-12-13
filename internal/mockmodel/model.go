@@ -62,6 +62,14 @@ func (m *Model) Tokens() (prompt, output int64) {
 	return m.promptTok.Load(), m.outputTok.Load()
 }
 
+// Requests returns the LLM requests the mock has seen. Tests use it to
+// inspect what evidence reached hypothesise under live tools.
+func (m *Model) Requests() []*model.LLMRequest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.reqs)
+}
+
 func (m *Model) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	m.mu.Lock()
 	m.reqs = append(m.reqs, req)
@@ -113,6 +121,10 @@ func (m *Model) respond(req *model.LLMRequest) *model.LLMResponse {
 }
 
 func (m *Model) finalJSON(node, user string, req *model.LLMRequest) string {
+	// Live tools put the real telemetry in evidence-node function responses.
+	// Hypothesise/verify/propose often see a short join summary as user text, so
+	// fold prior evidence payloads into the fault match for demo reliability.
+	evidence := user + "\n" + m.priorEvidenceText()
 	switch node {
 	case "triage":
 		return `{"investigate":"true","severity":"page","domain":"payments","summary":"payments alert needs investigation"}`
@@ -120,7 +132,7 @@ func (m *Model) finalJSON(node, user string, req *model.LLMRequest) string {
 		"pattern_evidence", "txn_evidence", "settlement_evidence", "merchant_evidence", "history_evidence":
 		return evidenceJSON(node, functionPayload(req))
 	case "hypothesise":
-		f := matchFault(user)
+		f := matchFault(evidence)
 		return mustJSON(map[string]any{
 			"hypotheses": []any{map[string]any{
 				"cause": f.Summary, "mechanism": f.Mechanism, "failing_component": f.Component,
@@ -129,7 +141,7 @@ func (m *Model) finalJSON(node, user string, req *model.LLMRequest) string {
 		})
 	case "verify":
 		status := m.nextVerify()
-		f := matchFault(user)
+		f := matchFault(evidence)
 		if f.Name == "" && status == "confirmed" {
 			status = "inconclusive"
 		}
@@ -138,14 +150,14 @@ func (m *Model) finalJSON(node, user string, req *model.LLMRequest) string {
 		if raw := m.proposeOverride(); raw != "" {
 			return raw
 		}
-		f := matchFault(user)
+		f := matchFault(evidence)
 		args := f.Args
 		if args == nil {
 			args = map[string]any{}
 		}
 		return mustJSON(map[string]any{"action": f.Action, "args": args, "tier": "2", "rationale": f.Summary, "fault": f.Name})
 	case "postmortem":
-		f := matchFault(user)
+		f := matchFault(evidence)
 		return mustJSON(map[string]any{
 			"title": f.Name, "summary": f.Summary, "root_cause": f.Mechanism,
 			"failing_component": f.Component, "evidence_refs": []string{"tool"}, "actions": []string{f.Action},
@@ -228,16 +240,39 @@ func disputeIn(text string) synth.Dispute {
 }
 
 func matchFault(text string) domain.Fault {
-	for _, f := range domain.Faults {
-		if f.Name != "" && strings.Contains(text, f.Name) {
+	// Live telemetry cites mechanisms and symptoms before flag names. Flag
+	// documents list every catalogue name, so bare Contains on the name alone
+	// mis-attributes (for example duplicateEvents while it is off).
+	switch {
+	case strings.Contains(text, "connection pool exhausted"), strings.Contains(text, "database lock timeout"):
+		if f, ok := domain.FaultByName("ledgerDbLockContention"); ok {
 			return f
 		}
+	case strings.Contains(text, "cache_miss_storm"), strings.Contains(text, "inventoryCacheTTLAggressive"):
+		if f, ok := domain.FaultByName("cacheStampede"); ok {
+			return f
+		}
+	case strings.Contains(text, "card-network"), strings.Contains(text, "retry_count="):
+		if f, ok := domain.FaultByName("captureTimeout"); ok {
+			return f
+		}
+	case strings.Contains(text, "unsupported schema version"), strings.Contains(text, "schema_version=2"):
+		if f, ok := domain.FaultByName("schemaVersionSkew"); ok {
+			return f
+		}
+	}
+	for _, f := range domain.Faults {
 		if f.Mechanism != "" && strings.Contains(text, f.Mechanism) {
 			return f
 		}
 	}
 	if mech := jsonStringField(text, "mechanism"); mech != "" {
 		return faultFromMechanism(mech)
+	}
+	for _, f := range domain.Faults {
+		if f.Name != "" && strings.Contains(text, f.Name) {
+			return f
+		}
 	}
 	return domain.Fault{Name: "", Mechanism: "unknown", Action: "none", Summary: "evidence did not name a known fault", Component: "unknown"}
 }
@@ -313,6 +348,30 @@ func userText(req *model.LLMRequest) string {
 		}
 		b.WriteString(partsText(c.Parts))
 		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func (m *Model) priorEvidenceText() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// Only the evidence gathered since the latest triage belongs to this
+	// investigation. Catalogue evals reuse one mock across many faults.
+	start := 0
+	for i, req := range m.reqs {
+		if nodeOf(req) == "triage" {
+			start = i
+		}
+	}
+	var b strings.Builder
+	for _, req := range m.reqs[start:] {
+		if !isEvidence(nodeOf(req)) {
+			continue
+		}
+		if payload := functionPayload(req); payload != "" {
+			b.WriteString(payload)
+			b.WriteByte('\n')
+		}
 	}
 	return b.String()
 }

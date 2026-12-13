@@ -1,6 +1,6 @@
 export PATH := /usr/local/go/bin:$(PATH)
 
-.PHONY: test lint vet build up otel-demo eval ui web smoke-live ci-up
+.PHONY: test lint vet build up otel-demo eval ui web smoke-live ci-up scenario scenarios
 
 test:
 	go test -race ./...
@@ -22,9 +22,20 @@ build:
 	go build -o bin/scheduler ./cmd/scheduler
 	go build -o bin/smoke ./cmd/smoke
 	go build -o bin/adkweb ./cmd/adkweb
+	go build -o bin/scenarios ./cmd/scenarios
 
 eval:
 	go run ./cmd/eval -mode mock
+
+# List demo scenarios (no stack required).
+scenarios:
+	@go run ./cmd/scenarios
+
+# Seed one scenario and wake the investigator. Example:
+#   DEMO_INJECT=1 make scenario SCENARIO=pool-exhaustion
+SCENARIO ?= pool-exhaustion
+scenario:
+	DEMO_INJECT=$${DEMO_INJECT:-1} ./scripts/demo.sh $(SCENARIO)
 
 up:
 	docker compose --env-file .env.example -f deploy/compose/docker-compose.yml up --build

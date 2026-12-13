@@ -55,3 +55,21 @@ groups:
         annotations:
           summary: Authorisation declines rose
           runbook: runbooks/decline-spike.md
+      - alert: CheckoutErrorBudgetBurn
+        expr: http_requests_total{service="api-gateway",code="502"} > 10
+        for: 1m
+        labels:
+          severity: page
+          service: checkout
+        annotations:
+          summary: Checkout error ratio burned the budget; gateway 502s rising
+          runbook: runbooks/checkout-latency.md
+      - alert: CheckoutLatencyBurn
+        expr: http_request_duration_ms{service="checkout",quantile="0.99"} > 1500
+        for: 1m
+        labels:
+          severity: page
+          service: checkout
+        annotations:
+          summary: Checkout p99 above SLO; inventory or payments dominating
+          runbook: runbooks/cache-stampede.md

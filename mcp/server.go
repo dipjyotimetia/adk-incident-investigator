@@ -88,7 +88,7 @@ func NewTraces(b Backend) *mcpsdk.Server {
 
 func (b Backend) traces(ctx context.Context, in Query) Finding {
 	if b.PaymentsURL != "" {
-		body, err := b.get(ctx, strings.TrimRight(b.PaymentsURL, "/")+"/v1/spans?limit=20")
+		body, err := b.get(ctx, strings.TrimRight(b.PaymentsURL, "/")+"/v1/spans?limit=50")
 		if err == nil {
 			return Finding{Source: "payments-spans", Ref: "GET /v1/spans", Body: body, Note: in.Query}
 		}
@@ -154,7 +154,7 @@ func (b Backend) logs(ctx context.Context, in Query) Finding {
 		}
 	}
 	if b.PaymentsURL != "" {
-		body, err := b.get(ctx, strings.TrimRight(b.PaymentsURL, "/")+"/v1/logs?limit=20")
+		body, err := b.get(ctx, strings.TrimRight(b.PaymentsURL, "/")+"/v1/logs?limit=50")
 		if err == nil {
 			return Finding{Source: "payments-logs", Ref: "GET /v1/logs", Body: body, Note: in.Query}
 		}
@@ -179,21 +179,36 @@ func NewKafka(b Backend) *mcpsdk.Server {
 	return s
 }
 
-// NewFlags serves list_flags.
+// NewFlags serves list_flags (feature flags plus recent deploys and ownership).
 func NewFlags(b Backend) *mcpsdk.Server {
 	s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "flags", Version: "0.1.0"}, nil)
-	mcpsdk.AddTool(s, &mcpsdk.Tool{Name: "list_flags", Description: "Read flagd-compatible flag state. Read-only."},
+	mcpsdk.AddTool(s, &mcpsdk.Tool{Name: "list_flags", Description: "Read flagd-compatible flag state, recent deploys, and service ownership. Read-only."},
 		func(ctx context.Context, _ *mcpsdk.CallToolRequest, in Query) (*mcpsdk.CallToolResult, Finding, error) {
 			if b.PaymentsURL == "" {
 				return nil, unavailable("flags", "PAYMENTS_URL is unset"), nil
 			}
-			body, err := b.get(ctx, strings.TrimRight(b.PaymentsURL, "/")+"/v1/flags")
+			base := strings.TrimRight(b.PaymentsURL, "/")
+			flags, err := b.get(ctx, base+"/v1/flags")
 			if err != nil {
 				return nil, unavailable("flags", err.Error()), nil
 			}
-			return nil, Finding{Source: "flags", Ref: "flagd", Body: body, Note: in.Query}, nil
+			deploys, derr := b.get(ctx, base+"/v1/deploys?limit=20")
+			services, serr := b.get(ctx, base+"/v1/services")
+			body, _ := json.Marshal(map[string]any{
+				"flags":    json.RawMessage(flags),
+				"deploys":  rawOrNote(deploys, derr),
+				"services": rawOrNote(services, serr),
+			})
+			return nil, Finding{Source: "flags", Ref: "flagd+deploys", Body: string(body), Note: in.Query}, nil
 		})
 	return s
+}
+
+func rawOrNote(body string, err error) any {
+	if err != nil {
+		return map[string]string{"error": err.Error()}
+	}
+	return json.RawMessage(body)
 }
 
 // Servers is every read-only server this binary can run.

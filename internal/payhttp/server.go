@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/dipjyoti-metia/incident-investigator/internal/estate"
 	"github.com/dipjyoti-metia/incident-investigator/internal/paydb"
 	"github.com/dipjyoti-metia/incident-investigator/internal/remediate"
+	"github.com/dipjyoti-metia/incident-investigator/internal/scenario"
 	"github.com/dipjyoti-metia/incident-investigator/internal/synth"
 )
 
@@ -42,6 +44,10 @@ func (s Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/remediation/actions", s.remediate)
 	mux.HandleFunc("GET /v1/fraud/window", s.fraudWindow)
 	mux.HandleFunc("GET /v1/disputes/{id}", s.dispute)
+	mux.HandleFunc("GET /v1/services", s.services)
+	mux.HandleFunc("GET /v1/deploys", s.deploys)
+	mux.HandleFunc("GET /v1/scenarios", s.listScenarios)
+	mux.HandleFunc("POST /v1/scenarios/{id}", s.runScenario)
 	return mux
 }
 
@@ -153,7 +159,7 @@ func (s Server) injectFlag(w http.ResponseWriter, r *http.Request) {
 func (s Server) spans(w http.ResponseWriter, r *http.Request) {
 	n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if n <= 0 {
-		n = 20
+		n = 50
 	}
 	rows, err := s.Store.Spans(r.Context(), n)
 	if err != nil {
@@ -169,7 +175,7 @@ func (s Server) spans(w http.ResponseWriter, r *http.Request) {
 func (s Server) logs(w http.ResponseWriter, r *http.Request) {
 	n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if n <= 0 {
-		n = 20
+		n = 50
 	}
 	rows, err := s.Store.Logs(r.Context(), n)
 	if err != nil {
@@ -234,6 +240,56 @@ func (s Server) dispute(w http.ResponseWriter, r *http.Request) {
 		"delivered": d.Delivered, "device_new": d.DeviceNew, "merchant": d.Merchant,
 		"outbox_event": d.OutboxEvent, "settlement_status": d.SettlementStatus,
 		"customer_prior_disputes": d.CustomerPriorDisputes, "days_since_txn": d.DaysSinceTxn,
+	})
+}
+
+func (s Server) services(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"services": estate.Services})
+}
+
+func (s Server) deploys(w http.ResponseWriter, r *http.Request) {
+	n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if n <= 0 {
+		n = 20
+	}
+	rows, err := s.Store.Deploys(r.Context(), n)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if rows == nil {
+		rows = []paydb.Deploy{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_scenario": s.Store.ActiveScenario(r.Context()),
+		"deploys":         rows,
+	})
+}
+
+func (s Server) listScenarios(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active":    s.Store.ActiveScenario(r.Context()),
+		"scenarios": scenario.Catalogue,
+	})
+}
+
+func (s Server) runScenario(w http.ResponseWriter, r *http.Request) {
+	if !s.DemoInject {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "DEMO_INJECT is off; scenarios are demo-only"})
+		return
+	}
+	sc, err := s.Store.ApplyScenario(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":          sc.ID,
+		"fault":       sc.Fault,
+		"alert":       sc.Alert,
+		"root_cause":  sc.RootCause,
+		"remediation": sc.Remediation,
+		"hint":        "Ground truth is for the demo operator. The agent must dig for it in telemetry.",
 	})
 }
 

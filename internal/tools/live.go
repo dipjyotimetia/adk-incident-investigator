@@ -55,7 +55,7 @@ func Live(paymentsURL, jaegerURL, prometheusURL string) (map[string][]tool.Tool,
 			if base == "" {
 				return Finding{Ref: "unavailable", Claim: "no trace backend"}, nil
 			}
-			body, err := get(ctx, base+"/v1/spans?limit=20")
+			body, err := get(ctx, base+"/v1/spans?limit=50")
 			if err != nil {
 				return Finding{Ref: "unavailable", Claim: err.Error()}, nil
 			}
@@ -81,7 +81,7 @@ func Live(paymentsURL, jaegerURL, prometheusURL string) (map[string][]tool.Tool,
 			if base == "" {
 				return Finding{Ref: "unavailable", Claim: "PAYMENTS_URL is unset"}, nil
 			}
-			body, err := get(ctx, base+"/v1/logs?limit=20")
+			body, err := get(ctx, base+"/v1/logs?limit=50")
 			if err != nil {
 				return Finding{Ref: "unavailable", Claim: err.Error()}, nil
 			}
@@ -97,15 +97,21 @@ func Live(paymentsURL, jaegerURL, prometheusURL string) (map[string][]tool.Tool,
 			}
 			return Finding{Ref: "payments.dlq", Claim: body, Component: "settlement"}, nil
 		}},
-		{"flags_evidence", "list_flags", "Read flag state. Read-only.", func(ctx context.Context, _ Query) (Finding, error) {
+		{"flags_evidence", "list_flags", "Read flag state, recent deploys, and service ownership. Read-only.", func(ctx context.Context, _ Query) (Finding, error) {
 			if base == "" {
 				return Finding{Ref: "unavailable", Claim: "PAYMENTS_URL is unset"}, nil
 			}
-			body, err := get(ctx, base+"/v1/flags")
+			flags, err := get(ctx, base+"/v1/flags")
 			if err != nil {
 				return Finding{Ref: "unavailable", Claim: err.Error()}, nil
 			}
-			return Finding{Ref: "flagd", Claim: body, Component: "flagd"}, nil
+			deploys, _ := get(ctx, base+"/v1/deploys?limit=20")
+			services, _ := get(ctx, base+"/v1/services")
+			claim := flags
+			if deploys != "" || services != "" {
+				claim = `{"flags":` + flags + `,"deploys":` + orEmptyJSON(deploys) + `,"services":` + orEmptyJSON(services) + `}`
+			}
+			return Finding{Ref: "flagd+deploys", Claim: claim, Component: "flagd"}, nil
 		}},
 	}
 	out := map[string][]tool.Tool{}
@@ -153,4 +159,11 @@ func clip(body, needle string) string {
 		return body[:400]
 	}
 	return body
+}
+
+func orEmptyJSON(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "null"
+	}
+	return s
 }
