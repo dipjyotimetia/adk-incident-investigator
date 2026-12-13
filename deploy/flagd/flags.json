@@ -9,6 +9,9 @@
     "ledgerDbLockContention": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
     "schemaVersionSkew": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
     "outOfOrderEvents": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
-    "paymentV2": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"}
+    "cacheStampede": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
+    "paymentV2": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
+    "paymentEventV2": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"},
+    "inventoryCacheTTLAggressive": {"state": "ENABLED", "variants": {"on": true, "off": false}, "defaultVariant": "off"}
   }
 }

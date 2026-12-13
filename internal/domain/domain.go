@@ -25,6 +25,7 @@ var Faults = []Fault{
 	{Name: "ledgerDbLockContention", Component: "settlement", Mechanism: "database lock contention", Action: "restart-service", Args: map[string]any{"service": "settlement"}, Summary: "Ledger writes are blocked on locks.", Symptom: "database lock timeout in settlement logs"},
 	{Name: "schemaVersionSkew", Component: "settlement", Mechanism: "schema skew", Action: "pause-consumer", Args: map[string]any{"service": "settlement"}, Summary: "The producer emits a schema the consumer rejects.", Symptom: "unsupported schema version"},
 	{Name: "outOfOrderEvents", Component: "order-saga", Mechanism: "out of order events", Action: "run-saga-compensation", Args: map[string]any{"reason": "capture before authorise"}, Summary: "Capture was attempted before authorisation.", Symptom: "saga step order violated"},
+	{Name: "cacheStampede", Component: "inventory", Mechanism: "cache stampede", Action: "toggle-flag", Args: map[string]any{"name": "inventoryCacheTTLAggressive", "enabled": false}, Summary: "A short inventory cache TTL caused a miss storm that saturated Postgres.", Symptom: "inventory reserve latency and cache hit ratio collapse"},
 }
 
 // FaultByName returns the catalogue entry or the zero Fault.
@@ -74,15 +75,23 @@ func ActionByID(id string) (Action, bool) {
 
 // Services the remediation API is allowed to target.
 var Services = map[string]bool{
-	"payment-auth": true,
-	"outbox-relay": true,
-	"settlement":   true,
-	"order-saga":   true,
+	"api-gateway":   true,
+	"checkout":      true,
+	"payment-auth":  true,
+	"outbox-relay":  true,
+	"settlement":    true,
+	"order-saga":    true,
+	"inventory":     true,
+	"notifications": true,
 }
 
 // FlagNames the toggle-flag action may change.
 func FlagNames() map[string]bool {
-	out := map[string]bool{"paymentV2": true}
+	out := map[string]bool{
+		"paymentV2":                   true,
+		"paymentEventV2":              true,
+		"inventoryCacheTTLAggressive": true,
+	}
 	for _, f := range Faults {
 		out[f.Name] = true
 	}

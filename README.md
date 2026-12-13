@@ -158,19 +158,76 @@ go run ./cmd/investigator
 
 Payments listens on `:8090`. The investigator listens on `:8080`. The page is [http://127.0.0.1:8080/ui/](http://127.0.0.1:8080/ui/).
 
-Inject a fault and wake the graph:
+Inject a realistic demo scenario and wake the graph:
 
 ```bash
-DEMO_INJECT=1 ./scripts/demo.sh poisonMessage
+DEMO_INJECT=1 make scenario SCENARIO=pool-exhaustion
+# or: DEMO_INJECT=1 ./scripts/demo.sh pool-exhaustion
 ```
 
-Approve from the page, or from the CLI:
+Raw catalogue faults still work (`./scripts/demo.sh poisonMessage`). Approve from the page, or from the CLI:
 
 ```bash
-go run ./cmd/approve -session demo-poisonMessage -approver dipjyoti
+go run ./cmd/approve -session demo-pool-exhaustion -approver dipjyoti
 ```
 
 Rejecting, or proposing an action that is not on the allow-list, does not call the remediation API.
+
+## Demo showcase (realistic estate)
+
+The payments process presents an eight-service checkout estate with ownership metadata, structured logs, RED metrics, cross-service traces, deploy events, feature flags, alerts, and runbooks. The investigator's existing MCP tools (`query_traces`, `query_metrics`, `search_logs`, `kafka_consumer_state`, `list_flags`) read that surface unchanged; `list_flags` also returns recent deploys and service ownership.
+
+### Service map
+
+```text
+api-gateway ──► checkout ──► inventory (Redis + Postgres)
+                 │
+                 ├── payment-auth ──► card-network
+                 │        │
+                 │        └── outbox ──► outbox-relay ──► Kafka ──► settlement ──► ledger
+                 │
+                 ├── order-saga (reserve → authorise → capture → compensate)
+                 └── notifications ──► email-provider
+```
+
+| Service | Owner | Role |
+|---|---|---|
+| `api-gateway` | platform-edge | Edge routing |
+| `checkout` | checkout-team | Order orchestration |
+| `payment-auth` | payments-core | Idempotent auth/capture + outbox |
+| `outbox-relay` | payments-core | Outbox → Kafka |
+| `settlement` | payments-ledger | Consumer, ledger, DLQ |
+| `order-saga` | checkout-team | Compensating workflow |
+| `inventory` | catalog-team | Stock reserve + Redis cache |
+| `notifications` | growth-eng | Order emails |
+
+`GET /v1/services` and `GET /v1/deploys` expose the same map at runtime. Runbooks are under [runbooks/](runbooks/README.md).
+
+### Scenarios
+
+Each scenario seeds deterministic telemetry (seeded RNG), enables one catalogue fault, and fires a symptom alert. Root cause is never a single obvious log line: every scenario includes red herrings and correlated-but-not-causal noise.
+
+| ID | Catalogue fault | Root cause | Red herrings | Expected action |
+|---|---|---|---|---|
+| `pool-exhaustion` | `ledgerDbLockContention` | Settlement deploy 1.4.2 (`a3f91c2`) introduces a slow ledger query; pool exhausts and 502s cascade through payment-auth → checkout → gateway | Earlier inventory deploy; notifications latency; `paymentV2` left on; brief Kafka lag that recovered | `restart-service` `settlement` |
+| `provider-retry-storm` | `captureTimeout` | Card-network p99 rises; payment-auth retries without jitter amplify load; sagas stuck authorised | Overnight settlement restart; historic schema warning; inventory sync lag; empty DLQ tempting a Kafka chase | `run-saga-compensation` |
+| `cache-stampede` | `cacheStampede` | Flag `inventoryCacheTTLAggressive` shortens Redis TTL; miss storm saturates inventory Postgres | Concurrent api-gateway TLS deploy; settlement lag from retries; older payment-auth deploy; notifications errors | `toggle-flag` `inventoryCacheTTLAggressive=false` |
+| `flag-schema-skew` | `schemaVersionSkew` | Flag `paymentEventV2` emits schema v2 while settlement still expects v1; DLQ fills | Same-day settlement deploy looking guilty; evening decline noise; healthy outbox; old poison-looking log | `pause-consumer` `settlement` |
+
+List scenarios without a running stack:
+
+```bash
+make scenarios
+```
+
+Run one end to end (payments + investigator already up, `DEMO_INJECT=1`):
+
+```bash
+make scenario SCENARIO=provider-retry-storm
+# alternatives: pool-exhaustion | cache-stampede | flag-schema-skew | poisonMessage
+```
+
+What the agent should find: shared `trace_id` / `request_id` across services, deploy timestamps that line up with error onset, flag changes that explain schema or cache behaviour, and metrics that separate the true saturation from the downstream noise. Ground truth is returned to the demo operator on `POST /v1/scenarios/{id}` and must not be pasted into the agent prompt.
 
 ### TypeScript approval UI
 
@@ -261,7 +318,7 @@ One Postgres database holds:
 - an order saga with compensation
 - the remediation API
 
-Fault flags, all off by default: `duplicateEvents`, `settlementSlowConsumer`, `poisonMessage`, `outboxRelayStall`, `captureTimeout`, `authDeclineSpike`, `ledgerDbLockContention`, `schemaVersionSkew`, `outOfOrderEvents`. The flag document at `GET /v1/flags` is flagd-shaped. Runbooks are in [runbooks/](runbooks/README.md).
+Fault flags, all off by default: `duplicateEvents`, `settlementSlowConsumer`, `poisonMessage`, `outboxRelayStall`, `captureTimeout`, `authDeclineSpike`, `ledgerDbLockContention`, `schemaVersionSkew`, `outOfOrderEvents`, `cacheStampede`. Supporting flags: `paymentV2`, `paymentEventV2`, `inventoryCacheTTLAggressive`. The flag document at `GET /v1/flags` is flagd-shaped. Named demo scenarios at `GET /v1/scenarios` seed multi-service telemetry on top of those faults. Runbooks are in [runbooks/](runbooks/README.md).
 
 `payments -role` accepts `auth`, `relay`, `settlement`, `saga`, `remediation`, or `all`. Compose runs `all` so there is one URL. The `split` profile starts a second process as an example of separating roles; they share the database.
 
@@ -312,13 +369,16 @@ Rotate by adding a version and changing the `key` in the service spec. The payme
 | `internal/disputegraph` | Card-dispute resolver |
 | `internal/rules` | Closed rule DSL and backtest |
 | `internal/synth` | Seeded fraud patterns and labelled disputes |
+| `internal/estate` | Demo microservice catalogue and ownership |
+| `internal/scenario` | Seeded incident scenarios with red herrings |
 | `internal/mockmodel` | `model.LLM` used when there is no API key |
 | `internal/policy`, `internal/token` | Allow-list and approval HMAC |
-| `internal/paydb` | Authorisation, outbox, settlement, saga, remediation |
+| `internal/paydb` | Authorisation, outbox, settlement, saga, remediation, scenario sink |
 | `mcp` | Read-only MCP servers |
 | `cmd/investigator` | Graph plus webhook and `/ui/` |
 | `cmd/approve` | CLI decision |
 | `cmd/eval` | Scorecard |
+| `cmd/scenarios` | Print the demo scenario catalogue |
 | `web` | TypeScript approval UI |
 | `deploy` | Compose, Prometheus rules, Cloud Run, demo overlay |
 

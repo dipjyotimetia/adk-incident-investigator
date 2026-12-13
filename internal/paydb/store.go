@@ -93,8 +93,10 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE TABLE IF NOT EXISTS flag_snapshots (id TEXT PRIMARY KEY, body TEXT NOT NULL, created_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS sagas (order_id TEXT PRIMARY KEY, state TEXT NOT NULL, detail TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS audit (id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, action TEXT NOT NULL, args TEXT NOT NULL, approver_token_hash TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL)`,
-		`CREATE TABLE IF NOT EXISTS spans (id TEXT PRIMARY KEY, trace_id TEXT NOT NULL, service TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL)`,
-		`CREATE TABLE IF NOT EXISTS logs (id TEXT PRIMARY KEY, service TEXT NOT NULL, level TEXT NOT NULL, msg TEXT NOT NULL, trace_id TEXT NOT NULL, created_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS spans (id TEXT PRIMARY KEY, trace_id TEXT NOT NULL, service TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL, duration_ms INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS logs (id TEXT PRIMARY KEY, service TEXT NOT NULL, level TEXT NOT NULL, msg TEXT NOT NULL, trace_id TEXT NOT NULL, request_id TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS deploys (id TEXT PRIMARY KEY, service TEXT NOT NULL, version TEXT NOT NULL, commit_sha TEXT NOT NULL, actor TEXT NOT NULL, status TEXT NOT NULL, changelog TEXT NOT NULL, created_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS metric_samples (id TEXT PRIMARY KEY, name TEXT NOT NULL, labels TEXT NOT NULL, value REAL NOT NULL, created_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS detection_rules (name TEXT PRIMARY KEY, body TEXT NOT NULL, mode TEXT NOT NULL, created_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS dispute_actions (id TEXT PRIMARY KEY, dispute_id TEXT NOT NULL, action TEXT NOT NULL, amount_cents INTEGER NOT NULL, created_at TEXT NOT NULL)`,
@@ -103,6 +105,14 @@ func (s *Store) migrate(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("migrate: %w", err)
 		}
+	}
+	// Additive columns for databases created before the estate uplift.
+	for _, alter := range []string{
+		`ALTER TABLE logs ADD COLUMN request_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE logs ADD COLUMN version TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE spans ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0`,
+	} {
+		_, _ = s.db.ExecContext(ctx, alter)
 	}
 	_, _ = s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES ('settlement_replicas', '1')`)
 	_, _ = s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES ('consumer_paused', '0')`)
@@ -550,6 +560,12 @@ func (s *Store) applyAction(ctx context.Context, req remediate.Request) (string,
 		if err := s.SetFlag(ctx, name, enabled); err != nil {
 			return "", err
 		}
+		if name == "inventoryCacheTTLAggressive" && !enabled {
+			_ = s.SetFlag(ctx, "cacheStampede", false)
+		}
+		if name == "paymentEventV2" && !enabled {
+			_ = s.SetFlag(ctx, "schemaVersionSkew", false)
+		}
 		return fmt.Sprintf("flag %s enabled=%v", name, enabled), nil
 	case "restart-service":
 		svc, _ := req.Args["service"].(string)
@@ -728,25 +744,39 @@ func (s *Store) KafkaView(ctx context.Context) (KafkaView, error) {
 
 // Span is one recorded operation.
 type Span struct {
-	TraceID string `json:"trace_id"`
-	Service string `json:"service"`
-	Name    string `json:"name"`
-	Status  string `json:"status"`
-	Detail  string `json:"detail"`
-	At      string `json:"created_at"`
+	TraceID    string `json:"trace_id"`
+	Service    string `json:"service"`
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Detail     string `json:"detail"`
+	DurationMS int64  `json:"duration_ms"`
+	At         string `json:"created_at"`
 }
 
-// Log is one log line.
+// Log is one structured log line.
 type Log struct {
-	Service string `json:"service"`
-	Level   string `json:"level"`
-	Msg     string `json:"msg"`
-	TraceID string `json:"trace_id"`
-	At      string `json:"created_at"`
+	Service   string `json:"service"`
+	Level     string `json:"level"`
+	Msg       string `json:"msg"`
+	TraceID   string `json:"trace_id"`
+	RequestID string `json:"request_id"`
+	Version   string `json:"version"`
+	At        string `json:"created_at"`
+}
+
+// Deploy is one recorded rollout.
+type Deploy struct {
+	Service   string `json:"service"`
+	Version   string `json:"version"`
+	CommitSHA string `json:"commit_sha"`
+	Actor     string `json:"actor"`
+	Status    string `json:"status"`
+	Changelog string `json:"changelog"`
+	At        string `json:"created_at"`
 }
 
 func (s *Store) Spans(ctx context.Context, limit int) ([]Span, error) {
-	rows, err := s.db.QueryContext(ctx, s.q(`SELECT trace_id, service, name, status, detail, created_at FROM spans ORDER BY created_at DESC LIMIT ?`), limit)
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT trace_id, service, name, status, detail, duration_ms, created_at FROM spans ORDER BY created_at DESC LIMIT ?`), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -754,7 +784,7 @@ func (s *Store) Spans(ctx context.Context, limit int) ([]Span, error) {
 	var out []Span
 	for rows.Next() {
 		var sp Span
-		if err := rows.Scan(&sp.TraceID, &sp.Service, &sp.Name, &sp.Status, &sp.Detail, &sp.At); err != nil {
+		if err := rows.Scan(&sp.TraceID, &sp.Service, &sp.Name, &sp.Status, &sp.Detail, &sp.DurationMS, &sp.At); err != nil {
 			return nil, err
 		}
 		out = append(out, sp)
@@ -763,7 +793,7 @@ func (s *Store) Spans(ctx context.Context, limit int) ([]Span, error) {
 }
 
 func (s *Store) Logs(ctx context.Context, limit int) ([]Log, error) {
-	rows, err := s.db.QueryContext(ctx, s.q(`SELECT service, level, msg, trace_id, created_at FROM logs ORDER BY created_at DESC LIMIT ?`), limit)
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT service, level, msg, trace_id, request_id, version, created_at FROM logs ORDER BY created_at DESC LIMIT ?`), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -771,12 +801,46 @@ func (s *Store) Logs(ctx context.Context, limit int) ([]Log, error) {
 	var out []Log
 	for rows.Next() {
 		var l Log
-		if err := rows.Scan(&l.Service, &l.Level, &l.Msg, &l.TraceID, &l.At); err != nil {
+		if err := rows.Scan(&l.Service, &l.Level, &l.Msg, &l.TraceID, &l.RequestID, &l.Version, &l.At); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+// Deploys returns recent rollout events, newest first.
+func (s *Store) Deploys(ctx context.Context, limit int) ([]Deploy, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.QueryContext(ctx, s.q(`SELECT service, version, commit_sha, actor, status, changelog, created_at FROM deploys ORDER BY created_at DESC LIMIT ?`), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Deploy
+	for rows.Next() {
+		var d Deploy
+		if err := rows.Scan(&d.Service, &d.Version, &d.CommitSHA, &d.Actor, &d.Status, &d.Changelog, &d.At); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// ActiveScenario returns the last seeded demo scenario id, if any.
+func (s *Store) ActiveScenario(ctx context.Context) string {
+	var v string
+	_ = s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'active_scenario'`).Scan(&v)
+	return v
+}
+
+func (s *Store) setActiveScenario(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, s.q(`INSERT INTO settings (key, value) VALUES ('active_scenario', ?)
+		ON CONFLICT(key) DO UPDATE SET value = ?`), id, id)
+	return err
 }
 
 func (s *Store) observe(ctx context.Context, service, name, status, detail string) {
@@ -790,15 +854,35 @@ func (s *Store) observe(ctx context.Context, service, name, status, detail strin
 
 func (s *Store) observeTx(ctx context.Context, tx *sql.Tx, service, name, status, detail string) {
 	trace := "trace-" + uuid.NewString()
+	req := "req-" + uuid.NewString()
 	now := s.now().UTC().Format(time.RFC3339)
 	level := "info"
 	if status == "error" {
 		level = "error"
 	}
-	_, _ = tx.ExecContext(ctx, s.q(`INSERT INTO spans (id, trace_id, service, name, status, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
-		uuid.NewString(), trace, service, name, status, detail, now)
-	_, _ = tx.ExecContext(ctx, s.q(`INSERT INTO logs (id, service, level, msg, trace_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`),
-		uuid.NewString(), service, level, name+": "+detail, trace, now)
+	body, _ := json.Marshal(map[string]any{
+		"msg": name + ": " + detail, "service": service, "level": level,
+		"trace_id": trace, "request_id": req, "version": serviceVersion(service), "ts": now,
+	})
+	_, _ = tx.ExecContext(ctx, s.q(`INSERT INTO spans (id, trace_id, service, name, status, detail, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
+		uuid.NewString(), trace, service, name, status, detail, int64(0), now)
+	_, _ = tx.ExecContext(ctx, s.q(`INSERT INTO logs (id, service, level, msg, trace_id, request_id, version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
+		uuid.NewString(), service, level, string(body), trace, req, serviceVersion(service), now)
+}
+
+func serviceVersion(name string) string {
+	switch name {
+	case "payment-auth":
+		return "3.4.0"
+	case "outbox-relay":
+		return "1.9.2"
+	case "settlement":
+		return "1.4.1"
+	case "order-saga":
+		return "1.6.0"
+	default:
+		return "0.0.0"
+	}
 }
 
 func hashReq(req AuthRequest) string {
@@ -807,15 +891,37 @@ func hashReq(req AuthRequest) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// MetricsText is a Prometheus exposition for the SLO rules.
+// MetricsText is a Prometheus exposition for the SLO rules plus any scenario overlay.
 func (s *Store) MetricsText(ctx context.Context) string {
 	view, _ := s.KafkaView(ctx)
 	var declines, auths, timeouts, stuck int
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM logs WHERE msg LIKE '%declined%'`).Scan(&declines)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM spans WHERE name = 'authorize'`).Scan(&auths)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM spans WHERE name = 'authorize' OR name = 'Authorize'`).Scan(&auths)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM logs WHERE msg LIKE '%capture timeout%'`).Scan(&timeouts)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sagas WHERE state = 'stuck'`).Scan(&stuck)
-	return fmt.Sprintf(`# HELP settlement_dlq_depth unreplayed dead letters
+
+	// Scenario overlays can replace derived counters when present.
+	if v, ok := s.metricValue(ctx, "settlement_dlq_depth"); ok {
+		view.DLQDepth = int(v)
+	}
+	if v, ok := s.metricValue(ctx, "outbox_unpublished"); ok {
+		view.Unpublished = int(v)
+	}
+	if v, ok := s.metricValue(ctx, "settlement_inbound_lag"); ok {
+		view.InboundLag = int(v)
+	}
+	if v, ok := s.metricValue(ctx, "saga_stuck_count"); ok {
+		stuck = int(v)
+	}
+	if v, ok := s.metricValue(ctx, "payment_capture_timeouts_total"); ok {
+		timeouts = int(v)
+	}
+	if v, ok := s.metricValue(ctx, "payment_auth_declines_total"); ok {
+		declines = int(v)
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, `# HELP settlement_dlq_depth unreplayed dead letters
 # TYPE settlement_dlq_depth gauge
 settlement_dlq_depth %d
 # HELP outbox_unpublished rows waiting for the relay
@@ -837,6 +943,54 @@ payment_capture_timeouts_total %d
 # TYPE payment_auth_declines_total counter
 payment_auth_declines_total %d
 `, view.DLQDepth, view.Unpublished, view.InboundLag, stuck, auths, timeouts, declines)
+	rows, err := s.db.QueryContext(ctx, `SELECT name, labels, value FROM metric_samples ORDER BY name`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var name, labelsJSON string
+			var value float64
+			if err := rows.Scan(&name, &labelsJSON, &value); err != nil {
+				continue
+			}
+			switch name {
+			case "settlement_dlq_depth", "outbox_unpublished", "settlement_inbound_lag",
+				"saga_stuck_count", "payment_capture_timeouts_total", "payment_auth_declines_total",
+				"payment_auth_requests_total":
+				continue // already emitted above
+			}
+			fmt.Fprintf(&b, "# TYPE %s gauge\n%s%s %g\n", name, name, promLabels(labelsJSON), value)
+		}
+	}
+	return b.String()
+}
+
+func (s *Store) metricValue(ctx context.Context, name string) (float64, bool) {
+	var v float64
+	err := s.db.QueryRowContext(ctx, s.q(`SELECT value FROM metric_samples WHERE name = ? ORDER BY created_at DESC LIMIT 1`), name).Scan(&v)
+	return v, err == nil
+}
+
+func promLabels(labelsJSON string) string {
+	if labelsJSON == "" || labelsJSON == "{}" || labelsJSON == "null" {
+		return ""
+	}
+	var labels map[string]string
+	if err := json.Unmarshal([]byte(labelsJSON), &labels); err != nil || len(labels) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(labels))
+	for k, v := range labels {
+		parts = append(parts, fmt.Sprintf(`%s="%s"`, k, v))
+	}
+	// Stable order is nicer for demos and tests.
+	for i := range parts {
+		for j := i + 1; j < len(parts); j++ {
+			if parts[j] < parts[i] {
+				parts[i], parts[j] = parts[j], parts[i]
+			}
+		}
+	}
+	return "{" + strings.Join(parts, ",") + "}"
 }
 
 // FlagDocument is a flagd-compatible JSON document.
