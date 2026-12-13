@@ -10,9 +10,10 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/glebarez/sqlite"
 	"github.com/google/uuid"
-	_ "github.com/jackc/pgx/v5/stdlib"
+
+	_ "github.com/glebarez/sqlite"     // SQLite driver for database/sql
+	_ "github.com/jackc/pgx/v5/stdlib" // Postgres driver for database/sql
 )
 
 // Job is one case that should be reopened at Due.
@@ -39,7 +40,7 @@ type Store struct {
 }
 
 // Open creates the deadline table.
-func Open(dsn string) (*Store, error) {
+func Open(ctx context.Context, dsn string) (*Store, error) {
 	driver := "sqlite"
 	pg := false
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
@@ -48,25 +49,35 @@ func Open(dsn string) (*Store, error) {
 	}
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open scheduler db: %w", err)
 	}
 	if !pg {
 		db.SetMaxOpenConns(1)
-		_, _ = db.Exec("PRAGMA journal_mode=WAL")
-		_, _ = db.Exec("PRAGMA busy_timeout=5000")
+		if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("scheduler pragma wal: %w", err)
+		}
+		if _, err := db.ExecContext(ctx, "PRAGMA busy_timeout=5000"); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("scheduler pragma busy_timeout: %w", err)
+		}
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping scheduler db: %w", err)
 	}
 	s := &Store{db: db, pg: pg}
-	if err := s.migrate(); err != nil {
+	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
-		return nil, err
+		return nil, fmt.Errorf("migrate scheduler db: %w", err)
 	}
 	return s, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
 
-func (s *Store) migrate() error {
-	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS deadline_jobs (
+func (s *Store) migrate(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS deadline_jobs (
 		id TEXT PRIMARY KEY,
 		app_name TEXT NOT NULL,
 		user_id TEXT NOT NULL,
@@ -90,18 +101,24 @@ func busy(err error) bool {
 
 func (s *Store) begin(ctx context.Context) (*sql.Tx, error) {
 	var last error
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err == nil {
 			return tx, nil
 		}
 		last = err
-		if !strings.Contains(err.Error(), "locked") && !strings.Contains(err.Error(), "BUSY") {
-			return nil, err
+		if !busy(err) {
+			return nil, fmt.Errorf("begin scheduler tx: %w", err)
 		}
-		time.Sleep(time.Duration(25*(i+1)) * time.Millisecond)
+		timer := time.NewTimer(time.Duration(25*(i+1)) * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, fmt.Errorf("begin scheduler tx: %w", ctx.Err())
+		case <-timer.C:
+		}
 	}
-	return nil, last
+	return nil, fmt.Errorf("begin scheduler tx: %w", last)
 }
 
 func (s *Store) q(query string) string {
@@ -165,7 +182,12 @@ func (s *Store) ClaimDue(ctx context.Context, owner string, now time.Time, lease
 			rows.Close()
 			return nil, err
 		}
-		j.Due, _ = time.Parse(time.RFC3339, due)
+		dueAt, err := time.Parse(time.RFC3339, due)
+		if err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("parse deadline due_at %q: %w", due, err)
+		}
+		j.Due = dueAt
 		pending = append(pending, j)
 	}
 	rows.Close()
@@ -219,12 +241,18 @@ func (s *Store) Release(ctx context.Context, job Job) error {
 func RunOnce(ctx context.Context, s *Store, owner string, now time.Time, lease time.Duration, waker Waker) (int, error) {
 	var jobs []Job
 	var err error
-	for attempt := 0; attempt < 8; attempt++ {
+	for attempt := range 8 {
 		jobs, err = s.ClaimDue(ctx, owner, now, lease)
 		if err == nil || !busy(err) {
 			break
 		}
-		time.Sleep(time.Duration(30*(attempt+1)) * time.Millisecond)
+		timer := time.NewTimer(time.Duration(30*(attempt+1)) * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, ctx.Err()
+		case <-timer.C:
+		}
 	}
 	if err != nil {
 		return 0, err

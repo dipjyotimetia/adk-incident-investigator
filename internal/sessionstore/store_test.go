@@ -18,7 +18,7 @@ import (
 func TestApprovalSurvivesReopen(t *testing.T) {
 	ctx := context.Background()
 	dsn := filepath.Join(t.TempDir(), "sessions.db")
-	svc, err := Open(dsn)
+	svc, err := Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestApprovalSurvivesReopen(t *testing.T) {
 		t.Fatal("expected pause")
 	}
 
-	svc2, err := Open(dsn)
+	svc2, err := Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,12 +3,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"time"
 )
 
 func main() {
@@ -21,8 +23,13 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: approve -session <id> [-reject] [-approver name] [-url http://localhost:8080]")
 		os.Exit(2)
 	}
-	body, _ := json.Marshal(map[string]any{"approved": !*reject, "approver": *approver})
-	req, err := http.NewRequest(http.MethodPost, *base+"/api/investigations/"+*sessionID+"/decision", bytes.NewReader(body))
+	body, err := json.Marshal(map[string]any{"approved": !*reject, "approver": *approver})
+	if err != nil {
+		fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, *base+"/api/investigations/"+*sessionID+"/decision", bytes.NewReader(body))
 	if err != nil {
 		fatal(err)
 	}
@@ -32,7 +39,10 @@ func main() {
 		fatal(err)
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		fatal(err)
+	}
 	fmt.Printf("%s\n%s\n", resp.Status, b)
 	if resp.StatusCode >= 300 {
 		os.Exit(1)

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -60,7 +61,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	r, err := runner.New(runner.Config{AppName: cfg.AppName, Agent: cfg.Agent, SessionService: cfg.Service})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create runner: %w", err)
 	}
 	return &Server{app: cfg.AppName, user: cfg.UserID, svc: cfg.Service, runner: r, deadlines: cfg.Deadlines, running: map[string]struct{}{}}, nil
 }
@@ -76,7 +77,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/investigations", s.list)
 	mux.HandleFunc("GET /api/investigations/{id}", s.get)
 	mux.HandleFunc("POST /api/investigations/{id}/decision", s.decide)
-	sub, _ := fs.Sub(uiFS, "ui")
+	sub, err := fs.Sub(uiFS, "ui")
+	if err != nil {
+		// Embedded ui/ is required at build time; fail closed if the tree is missing.
+		panic(fmt.Errorf("embed ui: %w", err))
+	}
 	mux.Handle("GET /ui/", http.StripPrefix("/ui/", http.FileServer(http.FS(sub))))
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/ui/", http.StatusFound)
@@ -106,7 +111,11 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	raw, _ := json.Marshal(in)
+	raw, err := json.Marshal(in)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	msg := &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{genai.NewPartFromText(string(raw))}}
 	if r.URL.Query().Get("wait") == "1" {
 		view, err := s.run(ctx, id, msg)
@@ -117,7 +126,7 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, view)
 		return
 	}
-	go func() { _, _ = s.run(context.Background(), id, msg) }()
+	go s.runAsync(r.Context(), id, msg, false)
 	writeJSON(w, http.StatusAccepted, map[string]string{"session_id": id, "status": "started"})
 }
 
@@ -159,13 +168,21 @@ func (s *Server) startCase(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, view)
 		return
 	}
-	go func() {
-		view, err := s.run(context.Background(), id, msg)
-		if err == nil {
-			s.noteDeadline(context.Background(), id, view)
-		}
-	}()
+	go s.runAsync(r.Context(), id, msg, true)
 	writeJSON(w, http.StatusAccepted, map[string]string{"session_id": id, "status": "started"})
+}
+
+// runAsync starts an investigation detached from the request cancel signal.
+func (s *Server) runAsync(parent context.Context, id string, msg *genai.Content, noteDeadline bool) {
+	ctx := context.WithoutCancel(parent)
+	view, err := s.run(ctx, id, msg)
+	if err != nil {
+		slog.Error("async investigation failed", "session_id", id, "err", err)
+		return
+	}
+	if noteDeadline {
+		s.noteDeadline(ctx, id, view)
+	}
 }
 
 // noteDeadline records a future dispute deadline in the shared store.
@@ -179,9 +196,11 @@ func (s *Server) noteDeadline(ctx context.Context, id string, view View) {
 	if !ok || !due.After(time.Now()) {
 		return
 	}
-	_ = s.deadlines.Schedule(ctx, scheduler.Job{
+	if err := s.deadlines.Schedule(ctx, scheduler.Job{
 		ID: id, AppName: s.app, UserID: s.user, SessionID: id, Due: due,
-	})
+	}); err != nil {
+		slog.Error("schedule deadline", "session_id", id, "err", err)
+	}
 }
 
 func deadlineIn(view View) (time.Time, bool) {
@@ -307,9 +326,11 @@ func (s *Server) run(ctx context.Context, id string, msg *genai.Content) (View, 
 			break
 		}
 	}
-	view, err := s.view(context.Background(), id)
+	viewCtx, viewCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer viewCancel()
+	view, err := s.view(viewCtx, id)
 	if err != nil {
-		return View{}, err
+		return View{}, fmt.Errorf("load session %s after run: %w", id, err)
 	}
 	if runErr != nil {
 		view.Error = runErr.Error()
@@ -333,7 +354,7 @@ type View struct {
 func (s *Server) view(ctx context.Context, id string) (View, error) {
 	resp, err := s.svc.Get(ctx, &session.GetRequest{AppName: s.app, UserID: s.user, SessionID: id})
 	if err != nil {
-		return View{}, err
+		return View{}, fmt.Errorf("get session %s: %w", id, err)
 	}
 	v := View{SessionID: id, Status: "running", Outputs: map[string]any{}, Nodes: []string{}}
 	seen := map[string]bool{}

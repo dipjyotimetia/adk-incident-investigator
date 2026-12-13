@@ -21,16 +21,16 @@ func Live(paymentsURL, jaegerURL, prometheusURL string) (map[string][]tool.Tool,
 	get := func(ctx context.Context, raw string) (string, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("build GET %s: %w", raw, err)
 		}
 		resp, err := c.Do(req)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("GET %s: %w", raw, err)
 		}
 		defer resp.Body.Close()
 		b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("read GET %s: %w", raw, err)
 		}
 		if resp.StatusCode == http.StatusNotFound && strings.Contains(raw, "/api/v3/traces") && strings.Contains(string(b), "No traces found") {
 			return string(b), nil
@@ -146,10 +146,7 @@ func first(a, b string) string {
 
 func clip(body, needle string) string {
 	if i := strings.Index(body, needle); i >= 0 {
-		end := i + 180
-		if end > len(body) {
-			end = len(body)
-		}
+		end := min(i+180, len(body))
 		return body[i:end]
 	}
 	if len(body) > 400 {

@@ -20,11 +20,11 @@ import (
 func TestDeadlineWakeReopensOnce(t *testing.T) {
 	ctx := context.Background()
 	dsn := filepath.Join(t.TempDir(), "cases.db") + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
-	svc, err := sessionstore.Open(dsn)
+	svc, err := sessionstore.Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadlines, err := scheduler.Open(dsn)
+	deadlines, err := scheduler.Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestDeadlineWakeReopensOnce(t *testing.T) {
 	}
 	h := srv.Handler()
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/cases?wait=1", bytes.NewBufferString(`{"id":"dsp-fraud-small"}`)))
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/cases?wait=1", bytes.NewBufferString(`{"id":"dsp-fraud-small"}`)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("open %d %s", rec.Code, rec.Body.String())
 	}
@@ -68,7 +68,7 @@ func TestDeadlineWakeReopensOnce(t *testing.T) {
 	n, err := scheduler.RunOnce(ctx, deadlines, "worker-a", now, time.Minute, schedulerWaker(func(job scheduler.Job) error {
 		woke++
 		body := scheduler.WakePayload(job)
-		req := httptest.NewRequest(http.MethodPost, "/api/cases?wait=1", bytes.NewBufferString(
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/cases?wait=1", bytes.NewBufferString(
 			`{"id":"`+body["id"]+`","wake":"`+body["wake"]+`","deadline":"`+body["deadline"]+`"}`))
 		wakeRec := httptest.NewRecorder()
 		h.ServeHTTP(wakeRec, req)

@@ -42,16 +42,16 @@ func (b Backend) client() *http.Client {
 func (b Backend) get(ctx context.Context, raw string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("build GET %s: %w", raw, err)
 	}
 	resp, err := b.client().Do(req)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("GET %s: %w", raw, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read GET %s: %w", raw, err)
 	}
 	if resp.StatusCode == http.StatusNotFound && strings.Contains(raw, "/api/v3/traces") && strings.Contains(string(body), "No traces found") {
 		return string(body), nil
@@ -260,10 +260,7 @@ func first(a, b string) string {
 
 func clip(body, needle string) string {
 	if i := strings.Index(body, needle); i >= 0 {
-		end := i + 200
-		if end > len(body) {
-			end = len(body)
-		}
+		end := min(i+200, len(body))
 		return body[i:end]
 	}
 	if len(body) > 500 {

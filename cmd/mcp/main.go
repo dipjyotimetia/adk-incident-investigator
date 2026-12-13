@@ -2,14 +2,21 @@
 package main
 
 import (
-	"log"
-	"net/http"
+	"context"
+	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 
+	"github.com/dipjyoti-metia/incident-investigator/internal/runhttp"
 	invmcp "github.com/dipjyoti-metia/incident-investigator/mcp"
 )
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	kind := env("MCP_KIND", "traces")
 	if len(os.Args) > 1 {
 		kind = os.Args[1]
@@ -24,11 +31,13 @@ func main() {
 	servers := invmcp.Servers(b)
 	server, ok := servers[kind]
 	if !ok {
-		log.Fatalf("unknown MCP kind %q (traces, metrics, logs, kafka, flags)", kind)
+		slog.Error("unknown MCP kind", "kind", kind, "want", "traces, metrics, logs, kafka, flags")
+		os.Exit(1)
 	}
-	log.Printf("mcp %s listening on %s/mcp", kind, addr)
-	if err := http.ListenAndServe(addr, invmcp.Handler(server)); err != nil {
-		log.Fatal(err)
+	slog.Info("mcp listening", "kind", kind, "addr", addr+"/mcp")
+	if err := runhttp.ListenAndServe(ctx, addr, invmcp.Handler(server)); err != nil {
+		slog.Error("serve", "err", err)
+		os.Exit(1)
 	}
 }
 

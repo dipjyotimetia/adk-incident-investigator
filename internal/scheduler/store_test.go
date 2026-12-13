@@ -8,21 +8,11 @@ import (
 	"time"
 )
 
-func openTest(t *testing.T) *Store {
-	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "deadlines.db") + "?_pragma=busy_timeout(5000)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	return s
-}
-
 func TestRestartThenWakeOnce(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	dsn := filepath.Join(dir, "deadlines.db") + "?_pragma=busy_timeout(5000)"
-	s, err := Open(dsn)
+	s, err := Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +30,7 @@ func TestRestartThenWakeOnce(t *testing.T) {
 	}
 	_ = s.Close() // crash before complete
 
-	s2, err := Open(dsn)
+	s2, err := Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,12 +56,12 @@ func TestTwoWorkersOneWake(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	dsn := filepath.Join(dir, "deadlines.db") + "?_pragma=busy_timeout(5000)"
-	a, err := Open(dsn)
+	a, err := Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	b, err := Open(dsn)
+	b, err := Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

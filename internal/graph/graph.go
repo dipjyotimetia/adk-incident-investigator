@@ -225,7 +225,7 @@ func apply(ctx agent.Context, opt Options, in any, rollback bool) (any, error) {
 	}
 	res, err := opt.Client.Apply(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("execute_action: %w", err)
 	}
 	out["executed"] = res.Applied
 	out["detail"] = res.Detail

@@ -45,11 +45,15 @@ func Sign(secret []byte, incident, action string, args map[string]any, now time.
 
 // Verify reports whether token matches the incident, action and args and has not expired.
 func Verify(secret []byte, token, incident, action string, args map[string]any, now time.Time) error {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 || parts[0] != "v1" {
+	rest, ok := strings.CutPrefix(token, "v1.")
+	if !ok {
 		return fmt.Errorf("approval token is malformed")
 	}
-	exp, err := strconv.ParseInt(parts[1], 10, 64)
+	expRaw, sig, ok := strings.Cut(rest, ".")
+	if !ok || expRaw == "" || sig == "" || strings.Contains(sig, ".") {
+		return fmt.Errorf("approval token is malformed")
+	}
+	exp, err := strconv.ParseInt(expRaw, 10, 64)
 	if err != nil {
 		return fmt.Errorf("approval token expiry is malformed")
 	}
@@ -59,7 +63,7 @@ func Verify(secret []byte, token, incident, action string, args map[string]any, 
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(signedPayload(incident, action, ArgsHash(args), exp)))
 	want := hex.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(want), []byte(parts[2])) {
+	if !hmac.Equal([]byte(want), []byte(sig)) {
 		return fmt.Errorf("approval token does not match the action arguments")
 	}
 	return nil

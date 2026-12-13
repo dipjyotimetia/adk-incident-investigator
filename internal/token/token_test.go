@@ -5,19 +5,62 @@ import (
 	"time"
 )
 
-func TestSignVerifyRoundTrip(t *testing.T) {
+func TestSignVerify(t *testing.T) {
 	secret := []byte("test-secret")
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	args := map[string]any{"name": "poisonMessage", "enabled": false}
 	tok := Sign(secret, "inc-1", "toggle-flag", args, now)
-	if err := Verify(secret, tok, "inc-1", "toggle-flag", args, now.Add(time.Minute)); err != nil {
-		t.Fatal(err)
+
+	tests := []struct {
+		name    string
+		token   string
+		action  string
+		args    map[string]any
+		at      time.Time
+		wantErr bool
+	}{
+		{
+			name:   "round trip",
+			token:  tok,
+			action: "toggle-flag",
+			args:   args,
+			at:     now.Add(time.Minute),
+		},
+		{
+			name:    "args mismatch",
+			token:   tok,
+			action:  "toggle-flag",
+			args:    map[string]any{"name": "poisonMessage", "enabled": true},
+			at:      now,
+			wantErr: true,
+		},
+		{
+			name:    "expired",
+			token:   tok,
+			action:  "toggle-flag",
+			args:    args,
+			at:      now.Add(TTL + time.Second),
+			wantErr: true,
+		},
+		{
+			name:    "malformed",
+			token:   "not-a-token",
+			action:  "toggle-flag",
+			args:    args,
+			at:      now,
+			wantErr: true,
+		},
 	}
-	if err := Verify(secret, tok, "inc-1", "toggle-flag", map[string]any{"name": "poisonMessage", "enabled": true}, now); err == nil {
-		t.Fatal("expected mismatch when args change")
-	}
-	if err := Verify(secret, tok, "inc-1", "toggle-flag", args, now.Add(TTL+time.Second)); err == nil {
-		t.Fatal("expected expiry")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := Verify(secret, tt.token, "inc-1", tt.action, tt.args, tt.at)
+			if tt.wantErr && err == nil {
+				t.Fatal("expected error")
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

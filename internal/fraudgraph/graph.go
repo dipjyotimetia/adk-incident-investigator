@@ -197,7 +197,7 @@ func execute(ctx agent.Context, opt Options, in any) (any, error) {
 	}
 	res, err := opt.Client.Apply(ctx, remediate.Request{IncidentID: incident, Action: action, Args: args, Token: tok})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("execute_rule: %w", err)
 	}
 	out["executed"] = res.Applied
 	out["audit_id"] = res.AuditID
