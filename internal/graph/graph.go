@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/dipjyoti-metia/incident-investigator/internal/jsonx"
+	"github.com/dipjyoti-metia/incident-investigator/internal/platform"
 	"github.com/dipjyoti-metia/incident-investigator/internal/policy"
 	"github.com/dipjyoti-metia/incident-investigator/internal/remediate"
 	"github.com/dipjyoti-metia/incident-investigator/internal/token"
 	"google.golang.org/adk/v2/agent"
-	"google.golang.org/adk/v2/agent/llmagent"
 	"google.golang.org/adk/v2/agent/workflowagent"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/session"
@@ -54,16 +54,16 @@ func Build(n Nodes, opt Options) (agent.Agent, error) {
 	retry.MaxAttempts = 3
 
 	intake := workflow.NewFunctionNode[any, any]("intake", intakeFn, workflow.NodeConfig{})
-	triageRoute := route("triage_route", func(_ agent.Context, in any) (string, error) {
+	triageRoute := platform.Route("triage_route", func(_ agent.Context, in any) (string, error) {
 		m := jsonx.AsMap(in)
 		if jsonx.Truthy(m["duplicate"]) || jsonx.Field(in, "investigate") == "false" {
 			return "dismiss", nil
 		}
 		return "investigate", nil
 	})
-	fanout := pass("fanout")
+	fanout := platform.Pass("fanout")
 	join := workflow.NewJoinNode("gather_evidence")
-	verdictRoute := route("verdict_route", func(_ agent.Context, in any) (string, error) {
+	verdictRoute := platform.Route("verdict_route", func(_ agent.Context, in any) (string, error) {
 		status := jsonx.Field(in, "status")
 		switch status {
 		case "confirmed", "needs_more", "inconclusive":
@@ -72,8 +72,8 @@ func Build(n Nodes, opt Options) (agent.Agent, error) {
 			return "inconclusive", nil
 		}
 	})
-	loopGuard := route("loop_guard", func(ctx agent.Context, _ any) (string, error) {
-		rounds := stateInt(ctx, "evidence_rounds") + 1
+	loopGuard := platform.Route("loop_guard", func(ctx agent.Context, _ any) (string, error) {
+		rounds := platform.StateInt(ctx, "evidence_rounds") + 1
 		if err := ctx.State().Set("evidence_rounds", rounds); err != nil {
 			return "", err
 		}
@@ -83,25 +83,8 @@ func Build(n Nodes, opt Options) (agent.Agent, error) {
 		return "retry", nil
 	})
 	policyNode := policyCheck()
-	rerun := true
-	approval := workflow.NewEmittingFunctionNode[any, any]("human_approval",
-		func(ctx agent.Context, in any, emit func(*session.Event) error) (any, error) {
-			reply, err := workflow.ResumeOrRequestInput(ctx, emit, session.RequestInput{
-				InterruptID: "approve-" + ctx.InvocationID(),
-				Message:     approvalMessage(in),
-				Payload:     in,
-			})
-			if err != nil {
-				return nil, err
-			}
-			rm := jsonx.AsMap(reply)
-			return map[string]any{
-				"approved": jsonx.Field(rm, "approved"),
-				"approver": jsonx.Field(rm, "approver"),
-				"proposal": in,
-			}, nil
-		}, workflow.NodeConfig{RerunOnResume: &rerun})
-	gate := route("approval_gate", func(_ agent.Context, in any) (string, error) {
+	approval := platform.Approval("human_approval", approvalMessage)
+	gate := platform.Route("approval_gate", func(_ agent.Context, in any) (string, error) {
 		if jsonx.Truthy(jsonx.AsMap(in)["approved"]) || strings.EqualFold(jsonx.Field(in, ""), "approve") {
 			return "approved", nil
 		}
@@ -110,7 +93,7 @@ func Build(n Nodes, opt Options) (agent.Agent, error) {
 	execute := workflow.NewFunctionNode[any, any]("execute_action", func(ctx agent.Context, in any) (any, error) {
 		return apply(ctx, opt, in, false)
 	}, workflow.NodeConfig{RetryConfig: retry})
-	validate := route("validate_fix", func(ctx agent.Context, _ any) (string, error) {
+	validate := platform.Route("validate_fix", func(ctx agent.Context, _ any) (string, error) {
 		if opt.Healthy == nil {
 			return "recovered", nil
 		}
@@ -178,24 +161,6 @@ func need(n Nodes) error {
 	return nil
 }
 
-func route(name string, pick func(ctx agent.Context, in any) (string, error)) workflow.Node {
-	return workflow.NewEmittingFunctionNode[any, any](name,
-		func(ctx agent.Context, in any, emit func(*session.Event) error) (any, error) {
-			r, err := pick(ctx, in)
-			if err != nil {
-				return nil, err
-			}
-			ev := session.NewEvent(ctx, ctx.InvocationID())
-			ev.Routes = []string{r}
-			ev.Output = in
-			return nil, emit(ev)
-		}, workflow.NodeConfig{})
-}
-
-func pass(name string) workflow.Node {
-	return workflow.NewFunctionNode[any, any](name, func(_ agent.Context, in any) (any, error) { return in, nil }, workflow.NodeConfig{})
-}
-
 func policyCheck() workflow.Node {
 	return workflow.NewEmittingFunctionNode[any, any]("policy_check",
 		func(ctx agent.Context, in any, emit func(*session.Event) error) (any, error) {
@@ -246,7 +211,7 @@ func apply(ctx agent.Context, opt Options, in any, rollback bool) (any, error) {
 	if d.Route != "needs_approval" {
 		return nil, fmt.Errorf("refusing %s: %s", action, d.Reason)
 	}
-	incident := stateString(ctx, "incident_id")
+	incident := platform.StateString(ctx, "incident_id")
 	if incident == "" {
 		incident = ctx.InvocationID()
 	}
@@ -294,7 +259,7 @@ func intakeFn(ctx agent.Context, in any) (any, error) {
 		summary = strings.TrimSpace(raw)
 	}
 	fp := jsonx.Field(m, "alertname") + "|" + jsonx.Field(m, "service") + "|" + summary
-	seen := stateString(ctx, "seen_fingerprint")
+	seen := platform.StateString(ctx, "seen_fingerprint")
 	dup := seen != "" && seen == fp
 	_ = ctx.State().Set("seen_fingerprint", fp)
 	incident := jsonx.Field(m, "incident_id")
@@ -309,48 +274,10 @@ func intakeFn(ctx agent.Context, in any) (any, error) {
 	}, nil
 }
 
-func stateInt(ctx agent.Context, key string) int {
-	v, err := ctx.State().Get(key)
-	if err != nil {
-		return 0
-	}
-	switch n := v.(type) {
-	case int:
-		return n
-	case int64:
-		return int(n)
-	case float64:
-		return int(n)
-	default:
-		return 0
-	}
-}
-
-func stateString(ctx agent.Context, key string) string {
-	v, err := ctx.State().Get(key)
-	if err != nil || v == nil {
-		return ""
-	}
-	return fmt.Sprint(v)
-}
-
 // LLM builds one single-turn agent node. Tools are read-only and only the
 // evidence nodes should receive any.
 func LLM(name, description, instruction string, m model.LLM, tools []tool.Tool, sets []tool.Toolset) (workflow.Node, error) {
-	a, err := llmagent.New(llmagent.Config{
-		Name:        name,
-		Description: description,
-		Instruction: instruction,
-		Model:       m,
-		Tools:       tools,
-		Toolsets:    sets,
-	})
-	if err != nil {
-		return nil, err
-	}
-	retry := workflow.DefaultRetryConfig()
-	retry.MaxAttempts = 3
-	return workflow.NewAgentNode(a, workflow.NodeConfig{RetryConfig: retry})
+	return platform.LLM(name, description, instruction, m, tools, sets)
 }
 
 // Instructions is the system prompt for each model node. The NODE: marker is

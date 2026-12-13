@@ -45,6 +45,75 @@ flowchart TD
 
 Haiku triages and gathers evidence. Sonnet ranks causes, proposes one action, and writes the postmortem. Opus tries to refute the top hypothesis. Model ids default to `claude-haiku-5-5`, `claude-sonnet-5-5`, and `claude-opus-5-5`, which are the current Claude API ids. Override them with `MODEL_HAIKU`, `MODEL_SONNET`, and `MODEL_OPUS`.
 
+## Fraud rules and card disputes
+
+Two more graphs sit on the same shell: `internal/platform` (route, pass, human-approval pause, single-turn model node), the allow-list, the HMAC remediation API, the session store, and the approval page.
+
+### Fraud and scam rule proposer
+
+CommBank's pattern: the agent proposes a rule, an analyst approves it, and only then does a fixed policy store it. The rule language is a conjunction of field comparisons (`eq`, `neq`, `gt`, `gte`, `lt`, `lte` on `card_brand`, `amount_cents`, `merchant_country`, `channel`, `device_new`, `customer_age_days`, `mcc`, `auth_count_10m`). There is no disjunction and no code. A code node backtests the rule on held-out labelled payments and reports precision, recall, false-positive rate, and customer friction (the share of legitimate payments the rule would alert). The gate is precision at least 0.85, at least five true positives, and a false-positive rate of at most 0.05. Only then does the graph pause for an analyst. The only write is `activate-rule-shadow`. `mode=active` is rejected by policy. The rule does not block customers.
+
+```mermaid
+flowchart TD
+  IN["intake"] --> OB["pattern_evidence - Haiku + read-only tool"]
+  OB --> PR["propose_rule - Sonnet"]
+  PR --> PS{"parse_rule"}
+  PS -->|invalid| RP["report"]
+  PS -->|valid| BT{"backtest"}
+  BT -->|fail| RP
+  BT -->|pass| PC{"policy_check"}
+  PC -->|no_action| RP
+  PC -->|needs_approval| HA["human_approval"]
+  HA --> GT{"approval_gate"}
+  GT -->|rejected| RP
+  GT -->|approved| EX["execute_action - shadow only"]
+  EX --> RP
+```
+
+`POST /api/cases?wait=1` with `{"pattern":"visa_new_device"}` on the fraud process (`cmd/fraud`, port 8081). The other planted patterns are `velocity_burst` and `mule_country`.
+
+Santander AI Lab's [gen-fraud-graph](https://github.com/SantanderAI/gen-fraud-graph) is Apache-2.0 and generates synthetic account/transaction graphs for graph-neural-network fraud rings. It is not on PyPI, and its output is not a labelled card-rule table this backtest can score. This repo does not vendor it. `internal/synth` plants the three patterns above with a fixed seed. Training-window tools show a pattern hint and a few unlabelled examples. Held-out labels stay in the backtest.
+
+A rule proposal is one Haiku tool turn plus one Sonnet draft. At the public list prices that is well under the incident graph: on the order of **$0.05 to $0.15** if the tool payload stays small. The mock eval records token counts and does not call Anthropic.
+
+### Card dispute resolver
+
+A synthetic dispute carries a reason code: `fraud`, `not_received`, `duplicate`, or `incorrect_amount`. Four read-only evidence nodes cite the transaction, settlement and outbox event, merchant, and customer history. Sonnet classifies and drafts one outcome: `provisional-credit`, `refund`, `chargeback`, `deny-dispute`, or `escalate`. Code owns a 90-day deadline from the transaction time. Provisional credit, refund, and chargeback go through the remediation API with an HMAC. A person must approve when the amount is above 50000 cents, confidence is below 0.7, or the outcome is a chargeback. A smaller, confident refund or provisional credit is stamped `approver=policy` by a code node and still signed. The model cannot call the API.
+
+```mermaid
+flowchart TD
+  IN["intake - deadline in the session"] --> FO["fanout"]
+  FO --> T["txn_evidence"]
+  FO --> S["settlement_evidence"]
+  FO --> M["merchant_evidence"]
+  FO --> H["history_evidence"]
+  T --> JN["gather_evidence"]
+  S --> JN
+  M --> JN
+  H --> JN
+  JN --> CL["classify_dispute - Sonnet"]
+  CL --> DR["draft_decision - Sonnet"]
+  DR --> DL{"deadline_check"}
+  DL -->|expired| RP["report - no money movement"]
+  DL -->|open| PC{"dispute_policy"}
+  PC -->|no_action| RP
+  PC -->|auto| ST["policy_stamp"]
+  PC -->|needs_approval| HA["human_approval"]
+  HA --> GT{"approval_gate"}
+  GT -->|rejected| RP
+  GT -->|approved| EX["execute_action"]
+  ST --> EX
+  EX --> RP
+```
+
+`cmd/dispute` listens on 8082. `POST /api/cases?wait=1` with `{"id":"dsp-fraud-large"}`. The labelled cases live in `internal/synth.Disputes`.
+
+Deadlines are durable as data, not as a timer. Intake writes the deadline onto the session event, and a reopened SQLite session still has it. ADK Go v2 does not schedule a wake-up when that time arrives, and `ctx.State()` keys set inside a function node are reliable for the rest of the run but are not what the reopen test reads. A restarted process does not resume the graph by itself. Something has to call the case again; `deadline_check` then escalates with no money movement.
+
+Four Haiku evidence nodes plus two Sonnet drafts is smaller than a full incident investigation. Order of magnitude **$0.15 to $0.40** per case at list prices, before thinking tokens. Same caveat as the incident graph: thinking bills as output, and these models reject a disabled budget.
+
+The approval page, in Go and in `web/src/server.ts`, labels a shadow-mode rule and a money-movement proposal differently. Both still use the same approve and reject controls.
+
 ## Safety model
 
 Claude decides what is probably wrong. Code decides what is allowed to happen.
@@ -189,7 +258,12 @@ Rotate by adding a version and changing the `key` in the service spec. The payme
 
 | Path | What |
 |---|---|
-| `internal/graph` | The ADK workflow |
+| `internal/platform` | Shared route, pass, approval pause, and model node |
+| `internal/graph` | The incident-investigator workflow |
+| `internal/fraudgraph` | Shadow-mode detection-rule proposer |
+| `internal/disputegraph` | Card-dispute resolver |
+| `internal/rules` | Closed rule DSL and backtest |
+| `internal/synth` | Seeded fraud patterns and labelled disputes |
 | `internal/mockmodel` | `model.LLM` used when there is no API key |
 | `internal/policy`, `internal/token` | Allow-list and approval HMAC |
 | `internal/paydb` | Authorisation, outbox, settlement, saga, remediation |

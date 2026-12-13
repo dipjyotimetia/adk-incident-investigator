@@ -31,6 +31,17 @@ func TestToggleFlagRejectsUnknownName(t *testing.T) {
 	}
 }
 
+func TestShadowModeOnly(t *testing.T) {
+	ok := Decide("activate-rule-shadow", map[string]any{"name": "visa_new_device", "mode": "shadow", "when": []any{map[string]any{"field": "card_brand"}}})
+	if ok.Route != "needs_approval" {
+		t.Fatalf("%+v", ok)
+	}
+	bad := Decide("activate-rule-shadow", map[string]any{"name": "visa_new_device", "mode": "active", "when": []any{map[string]any{"field": "card_brand"}}})
+	if bad.Route != "no_action" {
+		t.Fatalf("active mode was allow-listed: %+v", bad)
+	}
+}
+
 func TestScaleBounds(t *testing.T) {
 	if Decide("scale-consumer", map[string]any{"service": "settlement", "replicas": 9}).Route != "no_action" {
 		t.Fatal("expected rejection")

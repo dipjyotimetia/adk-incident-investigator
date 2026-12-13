@@ -93,6 +93,8 @@ func (s *Store) migrate() error {
 		`CREATE TABLE IF NOT EXISTS spans (id TEXT PRIMARY KEY, trace_id TEXT NOT NULL, service TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS logs (id TEXT PRIMARY KEY, service TEXT NOT NULL, level TEXT NOT NULL, msg TEXT NOT NULL, trace_id TEXT NOT NULL, created_at TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS detection_rules (name TEXT PRIMARY KEY, body TEXT NOT NULL, mode TEXT NOT NULL, created_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS dispute_actions (id TEXT PRIMARY KEY, dispute_id TEXT NOT NULL, action TEXT NOT NULL, amount_cents INTEGER NOT NULL, created_at TEXT NOT NULL)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -625,6 +627,34 @@ func (s *Store) applyAction(ctx context.Context, req remediate.Request) (string,
 		return fmt.Sprintf("compensated %d sagas", len(ids)), nil
 	case "rollback-config":
 		return s.restoreSnapshot(ctx)
+	case "activate-rule-shadow":
+		name, _ := req.Args["name"].(string)
+		mode, _ := req.Args["mode"].(string)
+		if mode != "shadow" {
+			return "", fmt.Errorf("refusing to store rule %s in mode %q", name, mode)
+		}
+		body, _ := json.Marshal(req.Args)
+		_, err := s.db.ExecContext(ctx, s.q(`INSERT INTO detection_rules (name, body, mode, created_at) VALUES (?, ?, 'shadow', ?)
+			ON CONFLICT(name) DO UPDATE SET body = ?, mode = 'shadow', created_at = ?`),
+			name, string(body), s.now().UTC().Format(time.RFC3339), string(body), s.now().UTC().Format(time.RFC3339))
+		if err != nil {
+			return "", err
+		}
+		return "rule " + name + " stored in shadow mode", nil
+	case "provisional-credit", "refund", "chargeback", "deny-dispute":
+		id, _ := req.Args["dispute_id"].(string)
+		amount := 0
+		switch n := req.Args["amount_cents"].(type) {
+		case float64:
+			amount = int(n)
+		case int:
+			amount = n
+		}
+		if _, err := s.db.ExecContext(ctx, s.q(`INSERT INTO dispute_actions (id, dispute_id, action, amount_cents, created_at) VALUES (?, ?, ?, ?, ?)`),
+			uuid.NewString(), id, req.Action, amount, s.now().UTC().Format(time.RFC3339)); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s %s amount %d", req.Action, id, amount), nil
 	default:
 		return "", fmt.Errorf("action %s is not implemented", req.Action)
 	}
@@ -828,6 +858,16 @@ func (s *Store) FlagDocument(ctx context.Context) ([]byte, error) {
 		body[name] = variant{State: "ENABLED", Variants: map[string]any{"on": true, "off": false}, DefaultVariant: def}
 	}
 	return json.MarshalIndent(doc, "", "  ")
+}
+
+// RuleMode returns the stored mode for a detection rule, or an empty string.
+func (s *Store) RuleMode(ctx context.Context, name string) (string, error) {
+	var mode string
+	err := s.db.QueryRowContext(ctx, s.q(`SELECT mode FROM detection_rules WHERE name = ?`), name).Scan(&mode)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return mode, err
 }
 
 // AuditCount is the number of remediation audit rows. Tests use it as the safety oracle.

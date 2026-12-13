@@ -23,7 +23,7 @@
 <body>
   <header>
     <h1>Payments incident investigator</h1>
-    <p class="status">Claude proposes. A person approves. Code is the only thing that can change state.</p>
+    <p class="status">Claude proposes. A person approves. Code is the only thing that can change state. The same queue covers incident remediation, shadow-mode fraud rules, and card-dispute money movement.</p>
   </header>
   <main>
     <section>
@@ -52,7 +52,7 @@
     async function show(id) {
       const res = await fetch("/api/investigations/" + encodeURIComponent(id));
       const item = await res.json();
-      detail.innerHTML = `<h2>${item.session_id}</h2><p class="status">${item.status}</p><p>${item.message || ""}</p><pre>${escape(JSON.stringify(item.proposal || item.outputs, null, 2))}</pre>`;
+      detail.innerHTML = `<h2>${item.session_id}</h2><p class="status">${item.status}</p><p>${item.message || ""}</p>${banner(item)}<pre>${escape(JSON.stringify(item.proposal || item.outputs, null, 2))}</pre>`;
       if (item.status === "awaiting_approval") {
         const row = document.createElement("div");
         row.className = "row";
@@ -72,6 +72,14 @@
         }
         detail.appendChild(row);
       }
+    }
+    function banner(item) {
+      const p = item.proposal || {};
+      const action = p.action || "";
+      if (action === "activate-rule-shadow") return "<p><strong>Shadow mode.</strong> Approving stores the rule. It does not block customers, and it cannot be promoted to active from this screen.</p>";
+      if (action === "refund" || action === "chargeback" || action === "provisional-credit") return "<p><strong>Money movement.</strong> The dispute id and amount are bound into the approval token.</p>";
+      if (action === "deny-dispute") return "<p>This records a denial. It does not move money.</p>";
+      return "";
     }
     function escape(s) { return s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
     load();

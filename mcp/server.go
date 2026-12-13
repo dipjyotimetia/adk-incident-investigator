@@ -198,12 +198,44 @@ func NewFlags(b Backend) *mcpsdk.Server {
 // Servers is every read-only server this binary can run.
 func Servers(b Backend) map[string]*mcpsdk.Server {
 	return map[string]*mcpsdk.Server{
-		"traces":  NewTraces(b),
-		"metrics": NewMetrics(b),
-		"logs":    NewLogs(b),
-		"kafka":   NewKafka(b),
-		"flags":   NewFlags(b),
+		"traces":   NewTraces(b),
+		"metrics":  NewMetrics(b),
+		"logs":     NewLogs(b),
+		"kafka":    NewKafka(b),
+		"flags":    NewFlags(b),
+		"payments": NewPayments(b),
 	}
+}
+
+// NewPayments serves read-only views of synthetic payments, settlement, and disputes.
+func NewPayments(b Backend) *mcpsdk.Server {
+	s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "payments", Version: "0.1.0"}, &mcpsdk.ServerOptions{
+		Instructions: "Read-only payment, settlement, merchant, and customer records. This server cannot move money or activate rules.",
+	})
+	add := func(name, desc string, path func(Query) string) {
+		mcpsdk.AddTool(s, &mcpsdk.Tool{Name: name, Description: desc},
+			func(ctx context.Context, _ *mcpsdk.CallToolRequest, in Query) (*mcpsdk.CallToolResult, Finding, error) {
+				if b.PaymentsURL == "" {
+					return nil, unavailable("payments", "PAYMENTS_URL is unset"), nil
+				}
+				raw := strings.TrimRight(b.PaymentsURL, "/") + path(in)
+				body, err := b.get(ctx, raw)
+				if err != nil {
+					return nil, unavailable(name, err.Error()), nil
+				}
+				return nil, Finding{Source: "payments", Ref: path(in), Body: body, Note: in.Query}, nil
+			})
+	}
+	add("query_transactions", "Read the fraud training window. Read-only.", func(in Query) string {
+		return "/v1/fraud/window?pattern=" + url.QueryEscape(first(in.Query, "visa_new_device"))
+	})
+	disputePath := func(in Query) string {
+		return "/v1/disputes/" + url.PathEscape(first(in.Query, "dsp-fraud-small"))
+	}
+	add("query_settlement", "Read settlement and outbox fields for a dispute. Read-only.", disputePath)
+	add("query_merchant", "Read merchant evidence. Read-only.", disputePath)
+	add("query_customer_history", "Read customer history. Read-only.", disputePath)
+	return s
 }
 
 // Handler is a streamable HTTP MCP endpoint mounted at /mcp.

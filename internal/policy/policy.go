@@ -4,6 +4,7 @@ package policy
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/dipjyoti-metia/incident-investigator/internal/domain"
 	"github.com/dipjyoti-metia/incident-investigator/internal/token"
@@ -89,6 +90,34 @@ func validateArgs(action string, args map[string]any) error {
 		}
 	case "rollback-config":
 		return nil
+	case "activate-rule-shadow":
+		name, _ := args["name"].(string)
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("activate-rule-shadow requires a rule name")
+		}
+		mode, _ := args["mode"].(string)
+		if mode == "" {
+			mode = "shadow"
+		}
+		if mode != "shadow" {
+			return fmt.Errorf("rules can only be activated in shadow mode, got %q", mode)
+		}
+		when, _ := args["when"].([]any)
+		if len(when) == 0 {
+			return fmt.Errorf("activate-rule-shadow requires when clauses")
+		}
+	case "provisional-credit", "refund", "chargeback", "deny-dispute":
+		id, _ := args["dispute_id"].(string)
+		if strings.TrimSpace(id) == "" {
+			return fmt.Errorf("%s requires dispute_id", action)
+		}
+		if action == "deny-dispute" {
+			return nil
+		}
+		n, ok := asInt(args["amount_cents"])
+		if !ok || n <= 0 || n > 1_000_000_00 {
+			return fmt.Errorf("%s amount_cents must be a positive amount", action)
+		}
 	default:
 		return fmt.Errorf("unhandled action %q", action)
 	}

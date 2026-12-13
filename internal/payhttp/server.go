@@ -9,6 +9,7 @@ import (
 
 	"github.com/dipjyoti-metia/incident-investigator/internal/paydb"
 	"github.com/dipjyoti-metia/incident-investigator/internal/remediate"
+	"github.com/dipjyoti-metia/incident-investigator/internal/synth"
 )
 
 // Server exposes authorisation, the saga, observability reads, and remediation.
@@ -39,6 +40,8 @@ func (s Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/kafka", s.kafka)
 	mux.HandleFunc("GET /v1/sagas/{id}", s.saga)
 	mux.HandleFunc("POST /v1/remediation/actions", s.remediate)
+	mux.HandleFunc("GET /v1/fraud/window", s.fraudWindow)
+	mux.HandleFunc("GET /v1/disputes/{id}", s.dispute)
 	return mux
 }
 
@@ -209,6 +212,29 @@ func (s Server) remediate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s Server) fraudWindow(w http.ResponseWriter, r *http.Request) {
+	pattern := r.URL.Query().Get("pattern")
+	if pattern == "" {
+		pattern = "visa_new_device"
+	}
+	writeJSON(w, http.StatusOK, synth.WindowSummary(pattern))
+}
+
+func (s Server) dispute(w http.ResponseWriter, r *http.Request) {
+	d, ok := synth.DisputeByID(r.PathValue("id"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown dispute"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": d.ID, "reason": d.Reason, "narrative": d.Narrative, "amount_cents": d.AmountCents,
+		"authorised_cents": d.AuthorisedCents, "captured_cents": d.CapturedCents,
+		"delivered": d.Delivered, "device_new": d.DeviceNew, "merchant": d.Merchant,
+		"outbox_event": d.OutboxEvent, "settlement_status": d.SettlementStatus,
+		"customer_prior_disputes": d.CustomerPriorDisputes, "days_since_txn": d.DaysSinceTxn,
+	})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

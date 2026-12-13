@@ -55,6 +55,11 @@ var Actions = []Action{
 	{ID: "replay-dlq", Tier: 3, Summary: "Quarantine or replay payments.dlq, optionally clearing the fault flag first."},
 	{ID: "run-saga-compensation", Tier: 3, Summary: "Compensate stuck order sagas."},
 	{ID: "rollback-config", Tier: 2, Summary: "Restore the previous flag snapshot."},
+	{ID: "activate-rule-shadow", Tier: 2, Summary: "Store a detection rule in shadow mode. It does not block customers."},
+	{ID: "provisional-credit", Tier: 3, Summary: "Post a provisional credit for a card dispute."},
+	{ID: "refund", Tier: 3, Summary: "Refund a card dispute."},
+	{ID: "chargeback", Tier: 3, Summary: "Open a chargeback for a card dispute."},
+	{ID: "deny-dispute", Tier: 1, Summary: "Deny a card dispute without moving money."},
 }
 
 // ActionByID returns the allow-list entry.

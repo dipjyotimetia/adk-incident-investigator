@@ -11,6 +11,8 @@ build:
 	go build -o bin/mcp ./cmd/mcp
 	go build -o bin/approve ./cmd/approve
 	go build -o bin/eval ./cmd/eval
+	go build -o bin/fraud ./cmd/fraud
+	go build -o bin/dispute ./cmd/dispute
 
 eval:
 	go run ./cmd/eval -mode mock

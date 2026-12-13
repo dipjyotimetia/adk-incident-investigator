@@ -64,7 +64,7 @@ function render(items: Investigation[], detail: Investigation | null): string {
     )
     .join("");
   const panel = detail
-    ? `<h2>${escapeHTML(detail.session_id)}</h2><p>${escapeHTML(detail.status)}</p><p>${escapeHTML(detail.message ?? "")}</p><pre>${escapeHTML(JSON.stringify(detail.proposal ?? detail.outputs ?? {}, null, 2))}</pre>${actions(detail)}`
+    ? `<h2>${escapeHTML(detail.session_id)}</h2><p>${escapeHTML(detail.status)}</p><p>${escapeHTML(detail.message ?? "")}</p>${banner(detail)}<pre>${escapeHTML(JSON.stringify(detail.proposal ?? detail.outputs ?? {}, null, 2))}</pre>${actions(detail)}`
     : "<p>Select an investigation.</p>";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Approvals</title>
 <style>body{font:15px/1.5 system-ui;margin:0;background:#fafaf9;color:#1c1917}header,main{padding:16px 24px}main{display:grid;grid-template-columns:260px 1fr;gap:16px}a{color:inherit;text-decoration:none}li{margin:8px 0}pre{background:#1c1917;color:#f5f5f4;padding:12px;border-radius:8px;white-space:pre-wrap}button{font:inherit;color:#fff;border:0;border-radius:6px;padding:8px 12px;margin-right:8px;cursor:pointer}.ok{background:#166534}.no{background:#9a3412}</style>
@@ -81,6 +81,18 @@ async function decide(id, approved) {
   location.reload();
 }
 </script></body></html>`;
+}
+
+function banner(item: Investigation): string {
+  const proposal = item.proposal as { action?: string } | undefined;
+  const action = proposal?.action ?? "";
+  if (action === "activate-rule-shadow") {
+    return "<p><strong>Shadow mode.</strong> Approving stores the rule. It does not block customers.</p>";
+  }
+  if (action === "refund" || action === "chargeback" || action === "provisional-credit") {
+    return "<p><strong>Money movement.</strong> The dispute id and amount are bound into the approval token.</p>";
+  }
+  return "";
 }
 
 function actions(item: Investigation): string {

@@ -69,6 +69,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("POST /webhook/alertmanager", s.webhook)
+	mux.HandleFunc("POST /api/cases", s.startCase)
 	mux.HandleFunc("GET /api/investigations", s.list)
 	mux.HandleFunc("GET /api/investigations/{id}", s.get)
 	mux.HandleFunc("POST /api/investigations/{id}/decision", s.decide)
@@ -115,6 +116,56 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
 	}
 	go func() { _, _ = s.run(context.Background(), id, msg) }()
 	writeJSON(w, http.StatusAccepted, map[string]string{"session_id": id, "status": "started"})
+}
+
+func (s *Server) startCase(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	id := firstString(doc, "id", "dispute_id", "pattern", "incident_id")
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "case id is required"})
+		return
+	}
+	id = sanitize(id)
+	ctx := r.Context()
+	if _, err := s.svc.Get(ctx, &session.GetRequest{AppName: s.app, UserID: s.user, SessionID: id, ExcludeEvents: true}); errors.Is(err, session.ErrNotFound) {
+		if _, err := s.svc.Create(ctx, &session.CreateRequest{AppName: s.app, UserID: s.user, SessionID: id}); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+	} else if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	msg := &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{genai.NewPartFromText(string(body))}}
+	if r.URL.Query().Get("wait") == "1" {
+		view, err := s.run(ctx, id, msg)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+		return
+	}
+	go func() { _, _ = s.run(context.Background(), id, msg) }()
+	writeJSON(w, http.StatusAccepted, map[string]string{"session_id": id, "status": "started"})
+}
+
+func firstString(m map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if v, ok := m[key].(string); ok && v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func (s *Server) decide(w http.ResponseWriter, r *http.Request) {

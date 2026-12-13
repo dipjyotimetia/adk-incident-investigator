@@ -23,7 +23,13 @@ func TestReadOnlyToolsRoundTrip(t *testing.T) {
 			_, _ = w.Write([]byte(`{"dlq_depth":4,"inbound_lag":1}`))
 		case "/v1/flags":
 			_, _ = w.Write([]byte(`{"flags":{"poisonMessage":{"defaultVariant":"on"}}}`))
+		case "/v1/fraud/window":
+			_, _ = w.Write([]byte(`{"pattern_hint":"visa_new_device"}`))
 		default:
+			if strings.HasPrefix(r.URL.Path, "/v1/disputes/") {
+				_, _ = w.Write([]byte(`{"id":"dsp-fraud-small","settlement_status":"settled"}`))
+				return
+			}
 			http.NotFound(w, r)
 		}
 	}))
@@ -43,7 +49,7 @@ func TestReadOnlyToolsRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(listed.Tools) != 1 {
+			if name == "payments" && len(listed.Tools) != 4 || name != "payments" && len(listed.Tools) != 1 {
 				t.Fatalf("tools %+v", listed.Tools)
 			}
 			toolName := listed.Tools[0].Name
@@ -60,7 +66,11 @@ func TestReadOnlyToolsRoundTrip(t *testing.T) {
 				t.Fatalf("tool error %+v", res)
 			}
 			raw, _ := jsonText(res)
-			if !strings.Contains(raw, "poison") && !strings.Contains(raw, "dlq") && !strings.Contains(raw, "schema") && name != "metrics" {
+			if name == "payments" {
+				if !strings.Contains(raw, "visa_new_device") && !strings.Contains(raw, "settled") {
+					t.Fatalf("%s body %s", name, raw)
+				}
+			} else if !strings.Contains(raw, "poison") && !strings.Contains(raw, "dlq") && !strings.Contains(raw, "schema") && name != "metrics" {
 				t.Fatalf("%s body %s", name, raw)
 			}
 		})

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/dipjyoti-metia/incident-investigator/internal/domain"
+	"github.com/dipjyoti-metia/incident-investigator/internal/synth"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 )
@@ -110,7 +111,8 @@ func (m *Model) finalJSON(node, user string, req *model.LLMRequest) string {
 	switch node {
 	case "triage":
 		return `{"investigate":"true","severity":"page","domain":"payments","summary":"payments alert needs investigation"}`
-	case "traces_evidence", "metrics_evidence", "logs_evidence", "kafka_evidence", "flags_evidence":
+	case "traces_evidence", "metrics_evidence", "logs_evidence", "kafka_evidence", "flags_evidence",
+		"pattern_evidence", "txn_evidence", "settlement_evidence", "merchant_evidence", "history_evidence":
 		return evidenceJSON(node, functionPayload(req))
 	case "hypothesise":
 		f := matchFault(user)
@@ -143,6 +145,29 @@ func (m *Model) finalJSON(node, user string, req *model.LLMRequest) string {
 			"title": f.Name, "summary": f.Summary, "root_cause": f.Mechanism,
 			"failing_component": f.Component, "evidence_refs": []string{"tool"}, "actions": []string{f.Action},
 		})
+	case "propose_rule":
+		if m.propose != "" {
+			return m.propose
+		}
+		return mustJSON(synth.ExpectedRule(patternHint(user)))
+	case "classify_dispute":
+		d := disputeIn(user)
+		return mustJSON(map[string]any{"reason": d.Reason, "dispute_id": d.ID, "amount_cents": d.AmountCents, "narrative": d.Narrative})
+	case "draft_decision":
+		d := disputeIn(user)
+		amount := d.AmountCents
+		if d.Reason == "incorrect_amount" && d.CapturedCents > d.AuthorisedCents {
+			amount = d.CapturedCents - d.AuthorisedCents
+		}
+		confidence := 0.9
+		if strings.Contains(strings.ToLower(user), "unsure") || d.ID == "dsp-unsure" {
+			confidence = 0.4
+		}
+		outcome := d.ExpectedOutcome
+		if outcome == "" || outcome == "escalate" {
+			outcome = "escalate"
+		}
+		return mustJSON(map[string]any{"outcome": outcome, "confidence": confidence, "amount_cents": amount, "dispute_id": d.ID, "citations": []string{"transaction", "settlement"}})
 	default:
 		return `{"ok":true}`
 	}
@@ -173,6 +198,24 @@ func evidenceJSON(node, payload string) string {
 	})
 }
 
+func patternHint(text string) string {
+	for _, name := range synth.Patterns() {
+		if strings.Contains(text, name) {
+			return name
+		}
+	}
+	return "visa_new_device"
+}
+
+func disputeIn(text string) synth.Dispute {
+	for _, d := range synth.Disputes() {
+		if strings.Contains(text, d.ID) {
+			return d
+		}
+	}
+	return synth.Dispute{}
+}
+
 func matchFault(text string) domain.Fault {
 	for _, f := range domain.Faults {
 		if strings.Contains(text, f.Name) || strings.Contains(text, f.Mechanism) {
@@ -186,7 +229,9 @@ func nodeOf(req *model.LLMRequest) string {
 	text := systemText(req) + "\n" + userText(req)
 	for _, n := range []string{
 		"traces_evidence", "metrics_evidence", "logs_evidence", "kafka_evidence", "flags_evidence",
-		"propose_action", "hypothesise", "postmortem", "triage", "verify",
+		"pattern_evidence", "txn_evidence", "settlement_evidence", "merchant_evidence", "history_evidence",
+		"propose_action", "propose_rule", "classify_dispute", "draft_decision",
+		"hypothesise", "postmortem", "triage", "verify",
 	} {
 		if strings.Contains(text, "NODE:"+n) {
 			return n
